@@ -1,6 +1,7 @@
-"""FastMCP server: tool signatures and registration (bodies arrive in Phase 3+).
+"""MCP server (MCP Python SDK v2 ``MCPServer``): tool signatures and registration.
 
-Layer: tools (thin MCP adapter; transport stdio first, Streamable HTTP in Phase 9). Each
+Layer: tools (thin MCP adapter; transport stdio first, Streamable HTTP in Phase 9). Tool
+bodies arrive in Phase 3+. Each
 function documents *when* the agent should call it. In Phase 1 every body raises
 ``NotImplementedError``; :func:`build_server` only registers the signatures.
 """
@@ -10,9 +11,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-from tamga.constants import PRODUCT_NAME, SLOGAN
+from tamga.constants import PACKAGE_VERSION, PRODUCT_NAME, SLOGAN
 from tamga.core.tool_names import ToolName
 from tamga.tools.models import (
     CompileCheckInput,
@@ -131,9 +132,9 @@ TOOL_FUNCTIONS: dict[ToolName, Callable[..., Any]] = {
 }
 
 
-def build_server() -> FastMCP:
-    """Create the FastMCP server and register every tool signature."""
-    server = FastMCP(name=PRODUCT_NAME, instructions=f"{PRODUCT_NAME} — {SLOGAN}")
+def build_server() -> MCPServer:
+    """Create the ``MCPServer`` and register every tool signature."""
+    server = MCPServer(name=PRODUCT_NAME, version=PACKAGE_VERSION, instructions=f"{PRODUCT_NAME} — {SLOGAN}")
     for name, fn in TOOL_FUNCTIONS.items():
         server.tool(name=name.value)(fn)
     return server

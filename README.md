@@ -57,7 +57,7 @@ bağımsız C sürücüsü. Sistem aynı sözleşmelerle bellek eşlemeli MCU'la
 
 ```
                 ┌────────────────────────────────────────────┐
-  Ajan / IDE ──▶│ tools (FastMCP, stdio)   cli (Typer)        │  uygulama katmanı
+  Ajan / IDE ──▶│ tools (MCPServer, stdio)  cli (Typer)       │  uygulama katmanı
                 └───────────────┬────────────────────────────┘
                                 │ yalnızca core sözleşmeleri
                 ┌───────────────▼────────────────────────────┐
@@ -115,7 +115,7 @@ Core hiçbir somut cihaz adına referans vermez.
 | Typer | İç içe alt komutlu CLI | mevcut |
 | PyYAML | `tamga.yaml` ve `platform.yaml` okuma | mevcut |
 | packaging | Sürüm aralıkları (`core_api_version`, toolchain sürümü) | mevcut |
-| MCP Python SDK (`mcp<2`, FastMCP) | MCP sunucusu; ilk transport stdio | imzalar mevcut, gövdeler planlanan (Faz 3) |
+| MCP Python SDK (`mcp>=2,<3`, `mcp.server.mcpserver.MCPServer`) | MCP sunucusu; ilk transport stdio | imzalar mevcut, gövdeler planlanan (Faz 3) |
 | SQLite FTS5 (`sqlite3`) | Doküman araması | config'te yetenek testi mevcut; sağlayıcı planlanan (Faz 2) |
 | pypdfium2 / pypdf | PDF metni, metadata, outline, sayfa etiketleri (`PdfBackend` arkasında) | arayüz mevcut; backend planlanan (Faz 2) |
 | cmsis-svd | SVD ayrıştırma | planlanan (Faz 5) |
@@ -160,14 +160,14 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   ├── registers.py                Register modeli, çatışma kaydı, RegisterDatabase Protocol'ü.
 │   │   ├── register_json.py            Elle yazılan register_json biçimi (datasheet referansı zorunlu).
 │   │   ├── documents.py                DocumentChunk (deterministik chunk_id) ve sayfa eşleme raporu.
-│   │   ├── identifiers.py              Identifier normalizasyonu ve eşleşme katmanı sınıflandırması.
+│   │   ├── identifiers.py              Identifier normalizasyonu, paketten gelen IdentifierRules, eşleşme katmanı.
 │   │   ├── search.py                   SearchProvider, ProviderHit, filtreler ve DocumentIndex sözleşmesi.
 │   │   ├── search_fusion.py            Sağlayıcıdan bağımsız birleştirme (katman + RRF) ve FederatedDocumentIndex.
 │   │   ├── parsers.py                  RegisterSourceParser ve DocumentParser Protocol'leri, ayrıştırma raporları.
 │   │   ├── registry.py                 Entry point ve dizin taramasıyla ayrı plugin kayıt defterleri.
 │   │   ├── tool_names.py               Dokuz MCP aracının adları.
 │   │   ├── hooks.py                    Hook event'leri, kararları, Protocol'ü ve birleştirme kuralı.
-│   │   ├── skills.py                   SKILL.md frontmatter şeması (Tamga uzantılarıyla).
+│   │   ├── skills.py                   SKILL.md frontmatter şeması; Tamga anahtarları standart metadata altında.
 │   │   ├── config.py                   tamga.yaml'ın Pydantic modeli.
 │   │   └── config_loader.py            Config, paket, harici araç ve FTS5 denetimi (tek tam implementasyon).
 │   ├── sources/
@@ -180,7 +180,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   ├── tools/
 │   │   ├── __init__.py                 Araç katmanı açıklaması.
 │   │   ├── models.py                   Dokuz aracın Pydantic giriş/çıkış modelleri.
-│   │   └── server.py                   FastMCP fonksiyon imzaları ve kayıt (gövdeler NotImplementedError).
+│   │   └── server.py                   MCPServer araç imzaları ve kayıt (gövdeler NotImplementedError).
 │   ├── hooks/__init__.py               Hook implementasyonlarının yeri (Faz 4).
 │   └── skills/__init__.py              Yerleşik skill'lerin ve Skill Manager'ın yeri (Faz 4/8).
 └── tests/
@@ -194,13 +194,13 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── test_registers.py               Register modeli ve register_json datasheet zorunluluğu.
     ├── test_documents.py               Deterministik chunk_id ve chunk provenance'ı.
     ├── test_envelope.py                Zarf kuralları ve her hata kodunun hint'i.
-    ├── test_identifiers.py             Normalizasyon tablosundaki her kural.
+    ├── test_identifiers.py             Normalizasyon tablosundaki her kural (önekler sahte paketten).
     ├── test_search_fusion.py           İki sahte sağlayıcıyla katman, RRF, tekilleştirme, partial.
     ├── test_hooks.py                   En kısıtlayıcı kazanır, onay düşüşü, hata politikası.
     ├── test_skills.py                  Skill frontmatter şeması.
     ├── test_registry.py                Plugin keşfi ve kayıt defteri ayrımı.
     ├── test_structured_log.py          JSON log ve çağrı kimliği ilişkilendirmesi.
-    ├── test_tools.py                   Araç modelleri ve FastMCP kaydı.
+    ├── test_tools.py                   Araç modelleri ve MCPServer kaydı.
     ├── test_cli.py                     CliRunner ile tüm iç içe komutlar ve çıkış kodları.
     └── test_architecture.py            İmport yönü, sabitler modülü, dosya docstring'leri.
 ```
@@ -280,8 +280,25 @@ varsayılanla doldurulmaz. Doğrulayıcı uyumsuz kombinasyonları reddeder (`pe
 
 `platform.yaml`: `package` (id, sürüm, `core_api_version` aralığı, vendor önekleri, yer tutucu
 harfler), `devices`, `boards`, `sources` (yol, sha256, tür, doküman kimliği, revizyon, alt biçim,
-tanıma yöntemi, `in_repo`), `coverage` (exact / cited_only / none sayıları). Vendor dosyaları
-repoya konmayabilir; yol + hash yeterlidir.
+tanıma yöntemi, `in_repo`, `supersedes`), `coverage` (exact / cited_only / none sayıları). Vendor
+dosyaları repoya konmayabilir; yol + hash yeterlidir.
+
+Vendor önekleri (`vendor_prefixes`) ve yer tutucu harfler (`placeholder_tokens`) **yalnızca
+paketten** gelir; Core'da hiçbir isimlendirme geleneği yazılı değildir (varsayılanları boştur).
+`PackageInfo.identifier_rules()` bunları eşleştirmeye `IdentifierRules` olarak verir.
+
+**En yeni revizyon** açık `supersedes` alanıyla belirlenir; revizyon dizgisinden tahmin edilmez.
+Bir kaynak, aynı `doc_id`'nin yerini aldığı revizyonlarını listeler:
+
+```yaml
+sources:
+  - {path: docs/fake_ds_revA.pdf, kind: pdf_datasheet, doc_id: FAKE-DS, revision: A, ...}
+  - {path: docs/fake_ds_revB.pdf, kind: pdf_datasheet, doc_id: FAKE-DS, revision: B, supersedes: [A], ...}
+```
+
+Şema şunları reddeder: kendi revizyonunu listeleme, `doc_id`/`revision` olmadan `supersedes`,
+aynı revizyonun iki kez geçmesi, döngü ve birden çok revizyonu olup en yenisi belirsiz kalan
+doküman. En yeni revizyonun arama filtresinde çözülmesi Faz 2'de yapılacak (planlanan).
 
 `tamga.yaml` bölümleri: `profile`, `package_paths`, `packages`, `toolchains`, `build`
 (compile_commands **veya** include + define), `codegen` (işlem seviyesinde port API: bir register
@@ -354,14 +371,14 @@ güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
 | # | Kural | Örnek | Sonuç |
 |---|---|---|---|
 | 1 | Ayırıcılar (`_ . -> ::` boşluk) birleşir, büyük harfe çevrilir | `GPIOA_MODER`, `GPIOA.MODER`, `gpioa->MODER`, `gpioa_moder` | aynı anahtar `GPIOA_MODER`; birebir aynı metin değilse katman `normalized` |
-| 2 | **Paketin beyan ettiği** vendor önekleri atılır | önekler `["REG_"]`: `REG_CTRL0` ~ `CTRL0` | `normalized`, asla `exact`; Core'da önek listesi yok |
+| 2 | **Paketin `platform.yaml`'da beyan ettiği** vendor önekleri atılır | paket `VNDR_` beyan ediyorsa: `VNDR_CTRL0` ~ `CTRL0` | `normalized`, asla `exact`; Core'da önek listesi yok, kural yoksa hiçbir şey atılmaz |
 | 3 | Dizi/örnek indeksleri asla atılmaz | `ECAP1` vs `ECAP` | eşleşme yok |
-| 4 | Yer tutuculu adlar desen olarak eşlenir | `GPIOx_MODER` ~ `GPIOA_MODER` | `normalized` (desen) |
+| 4 | Yer tutuculu adlar desen olarak eşlenir (harfleri paket beyan eder) | paket `x` beyan ediyorsa: `GPIOx_MODER` ~ `GPIOA_MODER` | `normalized` (desen) |
 | 5 | Ardışık token alt dizisi | `MODER` ~ `GPIOA_MODER` | `partial` |
 
 ## 10. Tool, Hook ve Skill sözleşmeleri
 
-**Araçlar** (`tamga.tools`; modeller ve FastMCP imzaları mevcut, gövdeler planlanan):
+**Araçlar** (`tamga.tools`; modeller ve `MCPServer` imzaları mevcut, gövdeler planlanan):
 `platform_info`, `register_lookup`, `register_generate_header`, `doc_search`, `compile_check`,
 `static_analyze`, `memory_profile`, `protocol_decode`, `model_footprint`.
 
@@ -388,9 +405,28 @@ güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
   `timeout_s`, `permissions`, `run(context) -> HookResult`. Critical hook hatası daima BLOCK.
 
 **Skill'ler** (`tamga.core.skills`; şema mevcut, yükleyici planlanan): Agent Skills biçimi —
-`SKILL.md` (frontmatter `name`, `description`), `references/`, `examples/`, `scripts/`. Tamga
-uzantıları: `version`, `requires`, `conflicts_with` (açık beyan), `platforms` (paket/cihaz),
-`recommended_tools`, `script_permissions`.
+`SKILL.md`, `references/`, `examples/`, `scripts/`. Frontmatter yalnızca standart anahtarları
+taşır (`name`, `description`, `license`, `compatibility`, `allowed-tools`, `metadata`); üst
+düzeyde başka anahtar reddedilir. Tamga uzantıları standart `metadata` haritasının altında,
+`tamga-` önekli anahtarlarla ve **yalnızca string** değerlerle durur; listeler virgülle ayrılır,
+öğe başına argüman parantez içinde verilir (parantez içindeki virgüller bölmez):
+
+```yaml
+---
+name: fake-ic-driver
+description: Write a platform-independent driver for the fake IC using the port API.
+metadata:
+  tamga-version: "0.2.0"
+  tamga-requires: "c-style (>=1.0,<2.0), base-rules"
+  tamga-conflicts-with: "legacy-fake-driver"
+  tamga-platforms: "fake_ic (FAKE-IC FAKE-IC2), other_pkg"
+  tamga-recommended-tools: "register_lookup, compile_check"
+  tamga-script-permissions: "scripts/check.py (read_workspace run_subprocess)"
+---
+```
+
+Bilinmeyen `tamga-*` anahtarı reddedilir; başka araçlara ait anahtarlar olduğu gibi kalır.
+Ayrıştırılmış görünüm `SkillFrontmatter.tamga` (`TamgaSkillMetadata`) ile alınır.
 
 ## 11. Test ve doğrulama
 
@@ -441,16 +477,22 @@ Core değişmez. Kod yalnızca **yeni bir dosya biçimi** için yazılır: yeni 
 | 8 | Kendi runner'ı, yerel modeller, Skill Manager, interaktif netleştirme | planlanan |
 | 9 | Streamable HTTP, auth, workspace, Docker, CI | planlanan |
 
+Fazı henüz belirlenmemiş planlananlar:
+
+- **Bellek eşlemeli harici entegreler** (paralel/FMC bus üzerinden erişilen `peripheral_ic` +
+  `memory_mapped`): şimdilik doğrulayıcı tarafından "henüz desteklenmiyor, planlanan" mesajıyla
+  reddedilir.
+
 Faz 1'de **mevcut** olanlar: tüm Pydantic modelleri ve Protocol'ler; `config_loader` ve
 `tamga check-config`; `platform list`; identifier normalizasyonu; arama sonuç birleştirme
 (`fuse_hits`, `FederatedDocumentIndex`); hook sonuç birleştirme; plugin kayıt defterleri;
-JSON log; FastMCP araç kaydı (gövdesiz).
+JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata` şemaları.
 
 ## 14. Kararlar ve gerekçeler
 
-1. **`mcp<2` sabitlendi.** MCP Python SDK 2.x'te `FastMCP`, `MCPServer` olarak yeniden
-   adlandırılmış; teknik çerçeve FastMCP dediği için 1.x serisi kullanılır. 2.x'e geçiş ayrı
-   karar olarak önerilecek.
+1. **MCP Python SDK `>=2,<3`, sunucu `mcp.server.mcpserver.MCPServer`.** v1 bakım modunda;
+   v2'de FastMCP `MCPServer` olarak yeniden adlandırıldı. Araç kayıt API'si (`tool(name=...)`,
+   `list_tools`) aynı biçimde kaldı.
 2. **src/ düzeni, tek Python paketi `tamga`.** İstenen `core/`, `sources/`, `search/`, `tools/`,
    `hooks/`, `skills/` klasörleri `src/tamga/` altında; `platforms/` ve `tests/` depo kökünde.
    Böylece platform paketleri (veri) koddan fiziksel olarak ayrı kalır.
@@ -468,7 +510,7 @@ JSON log; FastMCP araç kaydı (gövdesiz).
 8. **İskelet komutların çıkış kodları:** `platform init` → 4 (hiç parser yok, zorunlu bilgi
    tanınamıyor), `check` → 5, `reindex` → 6, `search` → 7, `serve` → config geçerliyse 2.
 9. **Device uyumluluk kuralları katı:** `mcu` ⇒ `memory_mapped`, `peripheral_ic` ⇒ `spi|i2c`.
-   Paralel/FMC bus üzerinden bellek eşlemeli harici entegreler şimdilik reddedilir (bkz. açık sorular).
+   Bellek eşlemeli harici entegreler "henüz desteklenmiyor, planlanan" mesajıyla reddedilir.
 10. **`register_json`'da sayfa = `pdf_page` veya `printed_page`'den en az biri.** İkisi de
     kaynağı tekil olarak gösterir; mühendis hangisini görüyorsa onu yazar.
 11. **`chunk_id` doğrulayıcıda yeniden hesaplanır.** Kararlılık sözleşmesi model düzeyinde
@@ -479,18 +521,22 @@ JSON log; FastMCP araç kaydı (gövdesiz).
 
 ## 15. Açık sorular
 
-1. Bellek eşlemeli harici entegreler (FMC/paralel bus) `peripheral_ic` + `memory_mapped` olarak
-   desteklenmeli mi?
-2. "En yeni revizyon" nasıl belirlenecek: revizyon dizgisinin doğal sıralaması mı, yoksa
-   `platform.yaml`'da kaynak başına açık `supersedes` alanı mı? (Önerim: açık alan.)
-3. `partial_identifier` yalnızca sorgu → aday yönünde (sorgu adayın alt dizisi) tanımlı; ters
+### Karara bağlananlar
+
+| Soru | Karar | Uygulama |
+|---|---|---|
+| Bellek eşlemeli harici entegreler (`peripheral_ic` + `memory_mapped`) desteklenmeli mi? | Şimdilik hayır; planlanan | Doğrulayıcı "not supported yet (planned)" mesajıyla reddeder; §13'te planlananlar listesinde |
+| "En yeni revizyon" nasıl belirlenir? | `platform.yaml`'da açık `supersedes` alanıyla | `SourceEntry.supersedes` + şema doğrulaması mevcut; arama filtresinde çözümleme Faz 2 |
+| Tamga skill uzantıları nerede durur? | Standart `metadata` haritasının altında, `tamga-` önekli, yalnızca string değerli | `SkillFrontmatter` + `TamgaSkillMetadata`; üst düzey uzantı anahtarları reddedilir |
+
+### Açık kalanlar
+
+1. `partial_identifier` yalnızca sorgu → aday yönünde (sorgu adayın alt dizisi) tanımlı; ters
    yön (aday sorgunun alt dizisi) de kısmi sayılmalı mı?
-4. Tamga frontmatter uzantıları Agent Skills'te üst düzey anahtar olarak mı kalsın, yoksa
-   standarttaki `metadata` haritasının altına mı taşınsın?
-5. `serve` iskeleti Faz 3'e kadar hangi kodla çıkmalı? (Şu an config geçerliyse 2.)
-6. `compile_check` için toolchain sürüm aralığı uyuşmazlığı Faz 3'te de engelleyici mi olacak,
+2. `serve` iskeleti Faz 3'e kadar hangi kodla çıkmalı? (Şu an config geçerliyse 2.)
+3. `compile_check` için toolchain sürüm aralığı uyuşmazlığı Faz 3'te de engelleyici mi olacak,
    yoksa uyarı mı?
-7. Dizi indeksleri köşeli parantezle yazıldığında (`ECAP[1]`) `ECAP1` ile eşdeğer mi sayılmalı?
+4. Dizi indeksleri köşeli parantezle yazıldığında (`ECAP[1]`) `ECAP1` ile eşdeğer mi sayılmalı?
    Şu an `ECAP_1` anahtarına normalize olur ve `ECAP1` ile eşleşmez.
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
@@ -498,5 +544,3 @@ JSON log; FastMCP araç kaydı (gövdesiz).
 - pypdfium2: `PdfDocument.get_metadata_dict()` ve `PdfDocument.get_toc()` adları/davranışı.
 - pypdfium2: PDF sayfa etiketlerinin (`/PageLabels`) yüksek seviye API'de sunulup sunulmadığı.
 - pypdf: `PdfReader.page_labels` özelliğinin varlığı ve dönüş biçimi.
-- Agent Skills: frontmatter'da bilinmeyen üst düzey anahtarların katı doğrulayıcılarca reddedilip
-  reddedilmediği.

@@ -16,6 +16,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import Field, model_validator
 
 from tamga.core.base import TamgaModel
+from tamga.core.identifiers import IdentifierRules
 from tamga.core.platform_package import SourceEntry
 from tamga.core.provenance import Provenance
 
@@ -179,12 +180,14 @@ class RegisterConflict(TamgaModel):
 
 
 class IdentifierVocabulary(TamgaModel):
-    """Read-only set of identifiers handed from the register side to document parsers."""
+    """Read-only set of identifiers handed from the register side to document parsers.
+
+    ``rules`` are the package's naming conventions (``PackageInfo.identifier_rules()``).
+    """
 
     package_id: str
     names: frozenset[str] = Field(default_factory=frozenset)
-    vendor_prefixes: tuple[str, ...] = ()
-    placeholder_tokens: tuple[str, ...] = ()
+    rules: IdentifierRules = Field(default_factory=IdentifierRules)
 
 
 class RegisterQueryResult(TamgaModel):

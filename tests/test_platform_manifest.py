@@ -108,3 +108,59 @@ def test_manifest_yaml_roundtrip(tmp_path: Path) -> None:
     path = tmp_path / PLATFORM_MANIFEST_FILENAME
     path.write_text(yaml.safe_dump(m.model_dump(mode="json")), encoding="utf-8")
     assert load_manifest(path) == m
+
+
+def _src(rev: str, supersedes: list[str] | None = None, doc_id: str = "FAKE-DS") -> dict[str, object]:
+    return {
+        "path": f"docs/fake_{rev}.pdf",
+        "sha256": f"{ord(rev[0]):064x}",
+        "kind": "pdf_datasheet",
+        "doc_id": doc_id,
+        "revision": rev,
+        "recognition": "pdf_metadata",
+        "supersedes": supersedes or [],
+    }
+
+
+def _with_sources(*sources: dict[str, object]) -> PlatformManifest:
+    data = manifest()
+    data["sources"] = list(sources)
+    return PlatformManifest.model_validate(data)
+
+
+def test_supersedes_declares_latest_revision() -> None:
+    m = _with_sources(_src("A"), _src("B", ["A"]), _src("C", ["B"]))
+    assert [s.supersedes for s in m.sources] == [[], ["A"], ["B"]]
+
+
+def test_single_revision_needs_no_supersedes() -> None:
+    _with_sources(_src("A"), _src("A", doc_id="OTHER-DS"))
+
+
+def test_multiple_revisions_without_supersedes_are_ambiguous() -> None:
+    with pytest.raises(ValidationError, match="ambiguous"):
+        _with_sources(_src("A"), _src("B"))
+
+
+def test_two_heads_are_ambiguous() -> None:
+    with pytest.raises(ValidationError, match="ambiguous"):
+        _with_sources(_src("A"), _src("B", ["A"]), _src("C", ["A"]))
+
+
+def test_supersedes_cycle_rejected() -> None:
+    with pytest.raises(ValidationError, match="cycle"):
+        _with_sources(_src("A", ["B"]), _src("B", ["A"]))
+
+
+def test_supersedes_self_and_missing_revision_rejected() -> None:
+    with pytest.raises(ValidationError, match="own revision"):
+        SourceEntry.model_validate(_src("A", ["A"]))
+    bad = _src("A", ["Z"])
+    del bad["revision"]
+    with pytest.raises(ValidationError, match="requires doc_id and revision"):
+        SourceEntry.model_validate(bad)
+
+
+def test_duplicate_revision_rejected() -> None:
+    with pytest.raises(ValidationError, match="twice"):
+        _with_sources(_src("A"), _src("A"))

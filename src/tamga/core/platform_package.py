@@ -8,6 +8,7 @@ the manifest; engineers may edit it. Related: :mod:`tamga.core.device`,
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from pydantic import Field, field_validator, model_validator
 from tamga.core.base import TamgaModel
 from tamga.core.device import BoardDefinition, DeviceDefinition
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
+from tamga.core.identifiers import IdentifierRules
 
 SHA256_HEX_LEN = 64
 
@@ -50,12 +52,34 @@ class PackageInfo(TamgaModel):
     description: str | None = None
     vendor_prefixes: list[str] = Field(
         default_factory=list,
-        description="Identifier prefixes (e.g. 'REG_') stripped for normalized matching.",
+        description="Identifier prefixes this package's sources use; stripped for normalized matching.",
     )
     placeholder_tokens: list[str] = Field(
-        default_factory=lambda: ["x", "n", "y"],
-        description="Lower-case placeholder letters in names such as 'GPIOx_MODER'.",
+        default_factory=list,
+        description="Lower-case placeholder letters this package's documents use in names.",
     )
+
+    @field_validator("vendor_prefixes")
+    @classmethod
+    def _prefixes(cls, v: list[str]) -> list[str]:
+        for p in v:
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", p):
+                raise ValueError(f"invalid vendor prefix {p!r}")
+        return v
+
+    @field_validator("placeholder_tokens")
+    @classmethod
+    def _placeholders(cls, v: list[str]) -> list[str]:
+        for t in v:
+            if not re.fullmatch(r"[a-z]+", t):
+                raise ValueError(f"placeholder token {t!r} must be lower-case letters")
+        return v
+
+    def identifier_rules(self) -> IdentifierRules:
+        """Naming rules for identifier matching, taken only from this package."""
+        return IdentifierRules(
+            vendor_prefixes=tuple(self.vendor_prefixes), placeholder_tokens=tuple(self.placeholder_tokens)
+        )
 
     @field_validator("version")
     @classmethod
@@ -86,12 +110,31 @@ class SourceEntry(TamgaModel):
     recognition_score: float | None = Field(default=None, ge=0.0, le=1.0)
     devices: list[str] = Field(default_factory=list, description="Device ids this source covers.")
     in_repo: bool = True
+    supersedes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Revisions of the same doc_id this source replaces. The latest revision of a "
+            "document is the one no other source supersedes; it is never guessed from the "
+            "revision string. Resolution is implemented in Phase 2."
+        ),
+    )
 
     @field_validator("sha256")
     @classmethod
     def _hex(cls, v: str) -> str:
         int(v, 16)
         return v.lower()
+
+    @model_validator(mode="after")
+    def _supersedes(self) -> SourceEntry:
+        if self.supersedes:
+            if self.doc_id is None or self.revision is None:
+                raise ValueError("supersedes requires doc_id and revision")
+            if self.revision in self.supersedes:
+                raise ValueError("a source cannot supersede its own revision")
+            if len(self.supersedes) != len(set(self.supersedes)):
+                raise ValueError("supersedes lists a revision twice")
+        return self
 
     @model_validator(mode="after")
     def _sub_format(self) -> SourceEntry:
@@ -164,7 +207,31 @@ class PlatformManifest(TamgaModel):
             for dev in src.devices:
                 if dev not in known:
                     raise ValueError(f"source {src.path} references unknown device {dev!r}")
+        self._check_revision_chains()
         return self
+
+    def _check_revision_chains(self) -> None:
+        """Every document with several revisions must have exactly one un-superseded revision."""
+        revisions: dict[str, set[str]] = {}
+        edges: dict[str, dict[str, set[str]]] = {}
+        for src in self.sources:
+            if src.doc_id is None or src.revision is None:
+                continue
+            revs = revisions.setdefault(src.doc_id, set())
+            if src.revision in revs:
+                raise ValueError(f"document {src.doc_id!r} revision {src.revision!r} is listed twice")
+            revs.add(src.revision)
+            edges.setdefault(src.doc_id, {})[src.revision] = set(src.supersedes)
+        for doc_id, revs in revisions.items():
+            graph = edges[doc_id]
+            superseded = {old for olds in graph.values() for old in olds}
+            _reject_cycles(doc_id, graph)
+            heads = revs - superseded
+            if len(revs) > 1 and len(heads) != 1:
+                raise ValueError(
+                    f"document {doc_id!r} has revisions {sorted(revs)} but the latest is ambiguous "
+                    f"(candidates {sorted(heads)}); declare 'supersedes' on the newer source"
+                )
 
     def device(self, device_id: str) -> DeviceDefinition | None:
         """Return the device with ``device_id`` or ``None``."""
@@ -177,3 +244,20 @@ class PlatformManifest(TamgaModel):
     def is_compatible_with(self, core_api_version: str) -> bool:
         """True when this package accepts the given Core API version."""
         return version_in_range(core_api_version, self.package.core_api_version)
+
+
+def _reject_cycles(doc_id: str, graph: dict[str, set[str]]) -> None:
+    """Raise when ``supersedes`` links of one document form a cycle."""
+    done: set[str] = set()
+
+    def visit(node: str, path: tuple[str, ...]) -> None:
+        if node in path:
+            raise ValueError(f"document {doc_id!r} has a supersedes cycle: {' -> '.join((*path, node))}")
+        if node in done:
+            return
+        for old in graph.get(node, set()):
+            visit(old, (*path, node))
+        done.add(node)
+
+    for start in graph:
+        visit(start, ())

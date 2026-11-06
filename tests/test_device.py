@@ -122,3 +122,10 @@ def test_every_fact_requires_provenance() -> None:
     d["kind"] = {"value": "peripheral_ic"}
     with pytest.raises(ValidationError, match="provenance"):
         DeviceDefinition.model_validate(d)
+
+
+def test_memory_mapped_peripheral_ic_is_planned_not_supported() -> None:
+    data = spi_device()
+    data["access_model"] = sourced("memory_mapped")
+    with pytest.raises(ValidationError, match=r"not supported yet \(planned\)"):
+        DeviceDefinition.model_validate(data)

@@ -1,4 +1,4 @@
-"""Tests of tool models and FastMCP signatures (bodies are not implemented in Phase 1)."""
+"""Tests of tool models and MCPServer tool signatures (bodies are not implemented in Phase 1)."""
 
 from __future__ import annotations
 

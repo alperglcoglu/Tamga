@@ -1,13 +1,16 @@
 """Identifier normalization and match-tier classification.
 
-Layer: core (shared by register lookup and document search). Rules:
+Layer: core (shared by register lookup and document search). Core knows no naming
+convention of any vendor: vendor prefixes and placeholder letters come only from the
+platform package (``PackageInfo.identifier_rules()``) as an :class:`IdentifierRules`.
+Without rules, nothing is stripped and nothing is a placeholder. Rules:
 
 | # | Rule | Example | Result |
 |---|------|---------|--------|
 | 1 | Separators ``_ . -> ::`` and whitespace unify; case folds to upper | ``GPIOA_MODER``, ``GPIOA.MODER``, ``gpioa->MODER``, ``gpioa_moder`` | same key ``GPIOA_MODER`` (tier normalized; exact only for identical text) |
-| 2 | Vendor prefixes declared by the *package* are stripped | prefixes ``["REG_"]``: ``REG_CTRL0`` vs ``CTRL0`` | normalized, never exact; Core embeds no prefix list |
+| 2 | Vendor prefixes declared by the *package* are stripped | package declares ``VNDR_``: ``VNDR_CTRL0`` vs ``CTRL0`` | normalized, never exact; Core embeds no prefix list |
 | 3 | Array/instance indices are never dropped | ``ECAP1`` vs ``ECAP`` | no match at any tier |
-| 4 | Placeholder names match as patterns | ``GPIOx_MODER`` vs ``GPIOA_MODER`` | normalized (pattern) |
+| 4 | Placeholder names match as patterns (letters declared by the package) | package declares ``x``: ``GPIOx_MODER`` vs ``GPIOA_MODER`` | normalized (pattern) |
 | 5 | Contiguous token sub-sequence | ``MODER`` vs ``GPIOA_MODER`` | partial |
 
 A placeholder is a run of lower-case letters from the package's ``placeholder_tokens``
@@ -25,6 +28,21 @@ from tamga.core.enums import MatchTier
 
 _SEPARATORS = re.compile(r"->|::|[._\s\[\]]+")
 _PLACEHOLDER_REGEX = "[A-Z0-9]+"
+
+
+@dataclass(frozen=True)
+class IdentifierRules:
+    """Naming conventions of one platform package; never hard-coded in Core.
+
+    Build it from the package manifest with ``PackageInfo.identifier_rules()``. The empty
+    default means: no prefix is stripped and no letter is a placeholder.
+    """
+
+    vendor_prefixes: tuple[str, ...] = ()
+    placeholder_tokens: tuple[str, ...] = ()
+
+
+NO_RULES = IdentifierRules()
 
 
 @dataclass(frozen=True)
@@ -113,18 +131,16 @@ def _is_subsequence(needle: tuple[str, ...], hay: tuple[str, ...]) -> bool:
     return 0 < n < len(hay) and any(hay[i : i + n] == needle for i in range(len(hay) - n + 1))
 
 
-def match_tier(
-    query: str,
-    candidate: str,
-    *,
-    vendor_prefixes: Sequence[str] = (),
-    placeholder_tokens: Sequence[str] = (),
-) -> MatchTier | None:
-    """Classify how ``candidate`` matches ``query``; ``None`` when it does not match."""
+def match_tier(query: str, candidate: str, rules: IdentifierRules = NO_RULES) -> MatchTier | None:
+    """Classify how ``candidate`` matches ``query`` under a package's ``rules``.
+
+    Returns ``None`` when it does not match. ``rules`` should come from
+    ``PackageInfo.identifier_rules()``; the default applies no vendor convention.
+    """
     if query.strip() == candidate.strip():
         return MatchTier.EXACT_IDENTIFIER
-    q_all = _variants(normalize(query, placeholder_tokens), vendor_prefixes)
-    c_all = _variants(normalize(candidate, placeholder_tokens), vendor_prefixes)
+    q_all = _variants(normalize(query, rules.placeholder_tokens), rules.vendor_prefixes)
+    c_all = _variants(normalize(candidate, rules.placeholder_tokens), rules.vendor_prefixes)
     for q in q_all:
         for c in c_all:
             if q.tokens == c.tokens:

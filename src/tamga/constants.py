@@ -24,6 +24,8 @@ DEFAULT_PACKAGE_SEARCH_DIR: Final = "platforms"
 
 SKILL_FILENAME: Final = "SKILL.md"
 SKILL_SUBDIRS: Final = ("references", "examples", "scripts")
+SKILL_METADATA_PREFIX: Final = f"{PACKAGE_NAME}-"
+"""Prefix of Tamga keys inside the standard ``metadata`` map of ``SKILL.md`` frontmatter."""
 
 ENTRY_POINT_REGISTER_PARSERS: Final = f"{PACKAGE_NAME}.register_parsers"
 ENTRY_POINT_DOCUMENT_PARSERS: Final = f"{PACKAGE_NAME}.document_parsers"

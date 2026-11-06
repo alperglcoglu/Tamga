@@ -2,7 +2,7 @@
 
 Layer: tools. Every output item subclasses :class:`~tamga.core.envelope.ProvenancedItem`
 and is returned inside a :class:`~tamga.core.envelope.ResultEnvelope`, so no tool can
-return unsourced data. Related: :mod:`tamga.tools.server` (FastMCP signatures).
+return unsourced data. Related: :mod:`tamga.tools.server` (MCPServer tool signatures).
 """
 
 from __future__ import annotations

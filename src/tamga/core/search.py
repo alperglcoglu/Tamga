@@ -32,7 +32,11 @@ class ProviderCapability(StrEnum):
 
 
 class SearchFilters(TamgaModel):
-    """Filters accepted by every provider. ``revision=None`` means latest revision of each doc."""
+    """Filters accepted by every provider.
+
+    ``revision=None`` means the latest revision of each document, i.e. the one no other source
+    in ``platform.yaml`` lists in its ``supersedes`` (resolution implemented in Phase 2).
+    """
 
     package_id: str | None = None
     device_id: str | None = None

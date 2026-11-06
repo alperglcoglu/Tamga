@@ -218,7 +218,10 @@ class DeviceDefinition(TamgaModel):
             raise ValueError("an mcu must use access_model=memory_mapped")
         if kind is DeviceKind.PERIPHERAL_IC:
             if access is AccessModel.MEMORY_MAPPED:
-                raise ValueError("a peripheral_ic must use access_model=spi or i2c")
+                raise ValueError(
+                    "memory-mapped peripheral ICs (e.g. on a parallel/FMC bus) are not supported yet "
+                    "(planned); use access_model=spi or i2c"
+                )
             if self.core is not None:
                 raise ValueError("core is only valid for kind=mcu")
             if self.memory_regions:

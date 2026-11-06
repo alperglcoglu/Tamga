@@ -85,14 +85,25 @@ def mcu_device(device_id: str = "FAKE-MCU") -> dict[str, Any]:
     }
 
 
+FAKE_VENDOR_PREFIXES = ["FAKEREG_", "FAKEBITM_", "FAKEBITP_"]
+FAKE_PLACEHOLDERS = ["x", "n", "y"]
+
+
 def manifest(
-    package_id: str = "fake_ic", core_range: str = ">=1.0,<2.0", devices: list[dict[str, Any]] | None = None
+    package_id: str = "fake_ic",
+    core_range: str = ">=1.0,<2.0",
+    devices: list[dict[str, Any]] | None = None,
+    *,
+    vendor_prefixes: list[str] | None = None,
+    placeholder_tokens: list[str] | None = None,
 ) -> dict[str, Any]:
-    """A fake ``platform.yaml`` mapping."""
-    return {
-        "package": {"id": package_id, "version": "0.0.1", "core_api_version": core_range},
-        "devices": devices if devices is not None else [spi_device()],
-    }
+    """A fake ``platform.yaml`` mapping (naming conventions only when given)."""
+    package: dict[str, Any] = {"id": package_id, "version": "0.0.1", "core_api_version": core_range}
+    if vendor_prefixes is not None:
+        package["vendor_prefixes"] = vendor_prefixes
+    if placeholder_tokens is not None:
+        package["placeholder_tokens"] = placeholder_tokens
+    return {"package": package, "devices": devices if devices is not None else [spi_device()]}
 
 
 def write_package(root: Path, name: str, data: dict[str, Any]) -> Path:

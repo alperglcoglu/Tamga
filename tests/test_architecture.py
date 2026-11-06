@@ -99,3 +99,17 @@ def test_required_folders_exist() -> None:
     ):
         assert (REPO_ROOT / rel).is_dir(), rel
     assert (REPO_ROOT / "README.md").is_file()
+
+
+def test_core_hard_codes_no_vendor_prefix() -> None:
+    """Vendor naming conventions come only from platform packages."""
+    import re
+
+    prefix_like = re.compile(r"^[A-Z][A-Z0-9]*_$")
+    offenders: list[str] = []
+    for p in CORE.rglob("*.py"):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and prefix_like.match(node.value):
+                offenders.append(f"{p.name}:{node.lineno} {node.value!r}")
+    assert offenders == []

@@ -245,6 +245,7 @@ class RevisionPolicy(StrEnum):
     """Which revisions a search sees when no revision filter is given."""
 
     LATEST = "latest"
+    """Only revisions not superseded by another source (``supersedes`` in platform.yaml)."""
     ALL = "all"
 
 
