@@ -21,6 +21,7 @@ from tamga.core.identifiers import (
     normalize,
     strip_prefix,
 )
+from tamga.core.lookup_policy import resolve_register_name
 from tamga.core.platform_package import PlatformManifest
 from tamga.core.provenance import DerivedProvenance
 from tests.factories import FAKE_PLACEHOLDERS, FAKE_VENDOR_PREFIXES, header_prov, manifest, user_prov
@@ -67,13 +68,31 @@ def test_rule2_package_prefix_strips_to_normalized_never_exact() -> None:
 
 
 def test_rule2_core_strips_nothing_without_package_rules() -> None:
+    """Rule 2: without a package-declared prefix, ``FAKEREG_CTRL0`` is never treated as ``CTRL0``.
+
+    Originally asserted "no match at all". Rule 6 (reverse partial) now makes ``CTRL0`` a
+    token-boundary partial, so the rule is asserted at the same strength by pinning the exact
+    tier and kind (not normalized, not prefix_stripped) and by checking that a register lookup
+    still returns no result for it (see also tests/test_lookup_policy.py).
+    """
     assert strip_prefix(normalize("FAKEREG_CTRL0"), NO_RULES.vendor_prefixes) is None
-    # Without the package rule the name is only a token-boundary (reverse) partial match.
-    m = match_identifier("FAKEREG_CTRL0", "CTRL0")
-    assert m is not None and m.kind is MatchKind.PARTIAL_REVERSE
+
+    without_rule = match_identifier("FAKEREG_CTRL0", "CTRL0")
+    assert without_rule is not None
+    assert (without_rule.tier, without_rule.kind) == (MatchTier.PARTIAL_IDENTIFIER, MatchKind.PARTIAL_REVERSE)
+    assert resolve_register_name("FAKEREG_CTRL0", ["CTRL0"]).results == []
+
+    # Contrast: only the package rule turns it into an identity (normalized) match.
+    with_rule = match_identifier("FAKEREG_CTRL0", "CTRL0", VENDOR)
+    assert with_rule is not None
+    assert (with_rule.tier, with_rule.kind) == (MatchTier.NORMALIZED_IDENTIFIER, MatchKind.PREFIX_STRIPPED)
+    assert [r.name for r in resolve_register_name("FAKEREG_CTRL0", ["CTRL0"], VENDOR).results] == ["CTRL0"]
+
     # A prefix another package might use is not stripped either.
     other = match_identifier("REG_CTRL0", "CTRL0", VENDOR)
-    assert other is not None and other.kind is MatchKind.PARTIAL_REVERSE
+    assert other is not None
+    assert (other.tier, other.kind) == (MatchTier.PARTIAL_IDENTIFIER, MatchKind.PARTIAL_REVERSE)
+    assert resolve_register_name("REG_CTRL0", ["CTRL0"], VENDOR).results == []
 
 
 def test_rule2_longest_package_prefix_wins() -> None:

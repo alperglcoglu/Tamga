@@ -7,6 +7,7 @@ return unsourced data. Related: :mod:`tamga.tools.server` (MCPServer tool signat
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import StrEnum
 
 from pydantic import Field, model_validator
@@ -16,6 +17,7 @@ from tamga.core.device import AccessModel, DeviceKind
 from tamga.core.enums import Confidence, MatchKind, MatchTier, Profile, SourceKind
 from tamga.core.envelope import ProvenancedItem, ResultEnvelope
 from tamga.core.errors import ErrorCode, ToolError
+from tamga.core.lookup_policy import NameMatch
 from tamga.core.platform_package import CoverageSummary
 from tamga.core.provenance import ToolRunProvenance
 from tamga.core.registers import RegisterConflict, RegisterDefinition
@@ -75,17 +77,27 @@ class RegisterLookupItem(ProvenancedItem):
     conflicts: list[RegisterConflict] = Field(default_factory=list)
 
 
-def register_not_found_error(name: str) -> ToolError:
-    """Error returned when no structural source defines ``name``; points to doc_search."""
+def register_not_found_error(name: str, closest: Sequence[NameMatch] = ()) -> ToolError:
+    """Error returned when no structural source defines ``name``; points to doc_search.
+
+    ``closest`` are partial matches from :func:`tamga.core.lookup_policy.resolve_register_name`.
+    They are listed in ``details["closest_candidates"]`` only; they are other registers, never
+    the answer, and no item is returned for them.
+    """
+    candidates = [{"name": c.name, "match_kind": c.match.kind.value} for c in closest]
+    hint = (
+        f"Call {ToolName.DOC_SEARCH.value}(query={name!r}) to locate it in the documents; "
+        "cite the result and do not guess the address or bit positions."
+    )
+    if candidates:
+        hint += " Closest known names are different registers; ask the user before using one."
     return ToolError.of(
         ErrorCode.REGISTER_NOT_FOUND,
         f"register {name!r} not found in any structural source",
-        hint=(
-            f"Call {ToolName.DOC_SEARCH.value}(query={name!r}) to locate it in the documents; "
-            "cite the result and do not guess the address or bit positions."
-        ),
+        hint=hint,
         suggested_tool=ToolName.DOC_SEARCH.value,
         suggested_query=name,
+        closest_candidates=candidates,
     )
 
 

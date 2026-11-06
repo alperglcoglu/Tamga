@@ -161,6 +161,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   ├── register_json.py            Elle yazılan register_json biçimi (datasheet referansı zorunlu).
 │   │   ├── documents.py                DocumentChunk (deterministik chunk_id) ve sayfa eşleme raporu.
 │   │   ├── identifiers.py              Identifier normalizasyonu, paketten gelen IdentifierRules, eşleşme katmanı.
+│   │   ├── lookup_policy.py            Register adı çözümü: kimlik eşleşmesi sonuç, kısmi eşleşme yalnızca aday.
 │   │   ├── search.py                   SearchProvider, ProviderHit, filtreler ve DocumentIndex sözleşmesi.
 │   │   ├── search_fusion.py            Sağlayıcıdan bağımsız birleştirme (katman + RRF) ve FederatedDocumentIndex.
 │   │   ├── parsers.py                  RegisterSourceParser ve DocumentParser Protocol'leri, ayrıştırma raporları.
@@ -195,6 +196,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── test_documents.py               Deterministik chunk_id ve chunk provenance'ı.
     ├── test_envelope.py                Zarf kuralları ve her hata kodunun hint'i.
     ├── test_identifiers.py             Normalizasyon tablosundaki her kural (önekler sahte paketten).
+    ├── test_lookup_policy.py           Olmayan register için yanlış pozitif yok; aday listesi ve sırası.
     ├── test_search_fusion.py           İki sahte sağlayıcıyla katman, RRF, tekilleştirme, partial.
     ├── test_hooks.py                   En kısıtlayıcı kazanır, onay düşüşü, hata politikası.
     ├── test_skills.py                  Skill frontmatter şeması.
@@ -391,6 +393,15 @@ güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
 | 6 | Aday, sorgunun ardışık token dizisine **birebir** eşit (yalnızca token sınırları; sorgu `_ . -> ::` ve boşlukla bölünür) | `CR1` ~ `TIM2_CR1`; `CR`, `SR`, `SCR1`, `IM2_CR1` ≁ `TIM2_CR1` | `partial` / `partial_reverse`, 5'in altında sıralanır |
 | 7 | Köşeli parantezli indeks numaralı adla kendiliğinden eşdeğer **değildir** (indeks tabanı kaynağa göre değişir) | `ECAP[1]` ~ `ECAP1` / `ECAP0` / `ECAP2` / `ECAP_1` | en fazla `partial` / `index_unverified` + "index mapping not verified" uyarısı |
 | 8 | Eşdeğerliği **kaynak açıkça tanımlıyorsa** (ör. SVD `dim`/`dimIndex` genişletmesi) alias olarak kaydedilir | SVD `ECAP[1]` = `ECAP1` tanımlıyor | `normalized` / `alias`, alias'ın provenance'ıyla |
+
+**Register lookup kuralı** (`tamga.core.lookup_policy`, mevcut): bir register sorgusu asla
+*başka* bir register'la yanıtlanmaz. Sonuç olarak yalnızca kimlik eşleşmeleri döner (`exact`,
+`normalized`, `prefix_stripped`, `pattern`, `alias`). Kısmi eşleşmeler (`partial_forward`,
+`partial_reverse`, `index_unverified`) hiçbir zaman sonuç değildir; kimlik eşleşmesi yoksa
+yalnızca `REGISTER_NOT_FOUND` hatasının `details.closest_candidates` listesinde, türüyle ve
+`forward > reverse > index_unverified` sırasıyla (en fazla 5) yer alır. Doküman aramasında
+(`doc_search`) kısmi eşleşmeler sıralı sonuç olarak dönmeye devam eder; orada sonuç bir
+register değil, alıntılanacak bir doküman parçasıdır.
 
 Eşleşme sonucu (`IdentifierMatch`) katmanı ve türü (`MatchKind`) ayrı taşır. Kural 7, aynı
 numarayı ve komşularını (0- ve 1-tabanlı numaralama) kabul eder; daha uzak numaralar eşleşmez.
@@ -608,6 +619,7 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | Tamga skill uzantıları nerede durur? | Standart `metadata` haritasının altında, `tamga-` önekli, yalnızca string değerli | `SkillFrontmatter` + `TamgaSkillMetadata`; üst düzey uzantı anahtarları reddedilir |
 | Liste değerleri hangi biçimde yazılır? | `ad (argüman)`, virgülle ayrılmış (onaylandı) | Dilbilgisi §10'da; hatalar anahtar adı + sütun + sorunla raporlanır |
 | `partial_identifier` ters yönde de kısmi sayılmalı mı? | Evet, yalnızca token sınırlarında: aday, sorgunun ardışık token dizisine birebir eşitse | `MatchKind.PARTIAL_REVERSE`; katman içinde `partial_forward`'ın altında; `CR`/`SR` gibi kısa adların gürültü üretmediği testli (kural 6) |
+| Var olmayan register için kısmi eşleşmeler ne olur? | Sonuç olarak dönmez; yalnızca `REGISTER_NOT_FOUND` ile "en yakın adaylar" listesinde | `resolve_register_name` + `register_not_found_error(..., closest)`; "olmayan register için yanlış pozitif yok" testi |
 | Fazı gelmemiş komutlar hangi kodla çıkar? | Ayrı `NOT_IMPLEMENTED = 9`; tablodaki kodlar yalnızca gerçek hatalarda | `platform init/check/reindex`, `search`, `serve` → 9 (`serve` gerçek config/araç hatasında 2/3) |
 | Toolchain sürüm uyuşmazlığı engelleyici mi? | `compile_check` yine derler, `partial` + uyarı, gerçek sürüm provenance'ta; toolchain başına `version_policy: warn \| block` (varsayılan `warn`) | Şema alanı mevcut; `check-config` politikaya uyar; `block` engellemesi Faz 4 `before_compile` kritik hook'u |
 | `ECAP[1]`, `ECAP1` ile eşdeğer mi? | Otomatik değil; yalnızca kaynak açıkça tanımlıyorsa (ör. SVD dim/dimIndex) alias olarak, provenance'ıyla | `IdentifierAlias` + `AliasTable`; aksi halde en fazla `partial` / `index_unverified` + "index mapping not verified" uyarısı (kural 7–8) |
