@@ -7,6 +7,9 @@ top of the fused envelope this module adds:
 * a ``CAPABILITY_MISSING`` warning when a provider runs without the trigram layer;
 * a ``SOURCE_CONFLICT`` warning when a document has several indexed revisions and no
   ``supersedes`` link decides the latest (every such revision is searched);
+* *device notes* per result: statements in a multi-device document (``doc_id`` ``X1/X2``) that
+  restrict the chunk's content to one device, marked when it is not the package's device. They are
+  not envelope warnings yet: no error code describes them (proposal: ``DEVICE_SPECIFIC``);
 * *closest candidates* when an identifier query has no result: identity-free partial matches
   first (Core lookup policy), then similar spellings. They are suggestions, never results.
 """
@@ -24,6 +27,7 @@ from tamga.core.lookup_policy import resolve_register_name
 from tamga.core.search import SearchFilters, SearchResult
 from tamga.core.search_fusion import FederatedDocumentIndex
 from tamga.platform.build import Package, open_provider
+from tamga.platform.device_notes import DeviceNote, notes_for
 from tamga.search.fts5 import Fts5SearchProvider
 from tamga.search.query import TermKind, split_query
 
@@ -45,6 +49,8 @@ class SearchOutcome:
     envelope: ResultEnvelope[SearchResult]
     excerpts: dict[str, str] = field(default_factory=dict)
     closest: list[Candidate] = field(default_factory=list)
+    device_notes: dict[str, list[DeviceNote]] = field(default_factory=dict)
+    """Per chunk: statements restricting its content to one device of a multi-device document."""
 
 
 def _closest(
@@ -110,12 +116,17 @@ def search_packages(
         if extra:
             envelope = envelope.model_copy(update={"warnings": [*envelope.warnings, *extra]})
         excerpts: dict[str, str] = {}
-        by_id = {prov.provider_id: prov for _, prov in providers}
+        notes: dict[str, list[DeviceNote]] = {}
+        by_id = {prov.provider_id: (pkg, prov) for pkg, prov in providers}
         for item in envelope.items:
             for attribution in item.found_by:
-                text = by_id[attribution.provider_id].chunk_text(item.chunk_id)
+                pkg, prov = by_id[attribution.provider_id]
+                text = prov.chunk_text(item.chunk_id)
                 if text is not None:
                     excerpts[item.chunk_id] = text
+                    found = notes_for(pkg, item.provenance, text)
+                    if found:
+                        notes[item.chunk_id] = found
                     break
         closest: list[Candidate] = []
         has_identifier = any(
@@ -123,7 +134,7 @@ def search_packages(
         )
         if not envelope.items and has_identifier:
             closest = _closest(query, [(p, prov) for p, prov in providers if prov.health().available], filters)
-        return SearchOutcome(envelope, excerpts, closest)
+        return SearchOutcome(envelope, excerpts, closest, notes)
     finally:
         for _, prov in providers:
             prov.close()

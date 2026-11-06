@@ -263,3 +263,101 @@ def test_definition_survives_a_small_limit(fake_package: Package, limit: int) ->
     assert len(items) == min(limit, 2)
     if limit >= 2:
         assert items[0].ranking_notes == [RankingNote.DEFINITION_PRIORITY]
+
+
+# --- real AD5941 golden sets: ground truth read from the data sheet, independent of search -------
+REAL_RECALL_AT_5_MIN = RECALL_AT_5_MIN
+REAL_MRR_MIN = MRR_MIN
+
+
+def real_package(tmp: Path) -> Package:
+    """The real package, initialized with the engineer's decisions (doc id, prefixes; bus facts not taken)."""
+    from tamga.platform.prompter import ScriptedPrompter
+
+    root = tmp / "ad5941"
+    (root / "headers").mkdir(parents=True)
+    (root / "docs").mkdir()
+    shutil.copy(str(AD5941_HEADER), root / "headers" / Path(str(AD5941_HEADER)).name)
+    shutil.copy(str(AD5941_DATASHEET), root / "docs" / Path(str(AD5941_DATASHEET)).name)
+    answers: dict[str, str | None] = {
+        "document id": "AD5940/AD5941",
+        "naming prefixes": "yes",
+        "accept bus_protocol": "no",
+    }
+    opts = InitOptions(root, False, "AD5941", None, DeviceKind.PERIPHERAL_IC, AccessModel.SPI)
+    assert run_init(opts, ScriptedPrompter(answers)).exit_code is ExitCode.OK
+    return load_package(root)
+
+
+def real_truth(pkg: Package) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
+    """Registers → PDF pages with their ``Name: X`` line; subsection titles → bookmark target page."""
+    import re
+
+    from tamga.platform.build import build_register_database
+    from tamga.platform.registries import default_registries
+    from tamga.sources.documents.pdfium_backend import PdfiumBackend
+
+    names = sorted({k.name for k in build_register_database(pkg, default_registries()).database.register_keys()})
+    pdf = next(pkg.root / s.path for s in pkg.manifest.sources if s.kind.is_pdf)
+    h = PdfiumBackend().open(pdf)
+    try:
+        texts = [h.page_text(i) for i in range(1, h.page_count + 1)]
+        outline = h.outline()
+    finally:
+        h.close()
+    registers = {}
+    for n in names:
+        pages = {i + 1 for i, t in enumerate(texts) if re.search(r"Name:\s*" + re.escape(n) + r"\b", t)}
+        if pages:
+            registers[n] = pages
+    sections = {e.title: {e.pdf_page} for e in outline if e.level >= 1 and e.pdf_page and len(e.title.split()) >= 3}
+    return registers, sections
+
+
+def pdf_metrics(pkg: Package, truth: dict[str, set[int]]) -> tuple[float, float]:
+    hits, rr = 0, 0.0
+    for query, pages in truth.items():
+        items = search_packages([pkg], query, SearchFilters(), 10).envelope.items
+        ranks = [
+            i.rank
+            for i in items
+            if i.provenance.pdf_pages
+            and any(i.provenance.pdf_pages.start <= p <= i.provenance.pdf_pages.end for p in pages)
+        ]
+        hits += bool(ranks and ranks[0] <= 5)
+        rr += 1.0 / ranks[0] if ranks else 0.0
+    return hits / len(truth), rr / len(truth)
+
+
+@pytest.mark.skipif(
+    not (AD5941_HEADER and AD5941_DATASHEET), reason="set TAMGA_AD5941_HEADER and TAMGA_AD5941_DATASHEET"
+)
+def test_real_ad5941_golden_sets(tmp_path: Path) -> None:
+    pkg = real_package(tmp_path)
+    registers, sections = real_truth(pkg)
+    assert len(registers) >= 100 and len(sections) >= 100  # the ground truth itself is substantial
+    for label, truth in (("registers", registers), ("sections", sections)):
+        recall, mrr = pdf_metrics(pkg, truth)
+        print(f"real AD5941 {label}: n={len(truth)} recall@5={recall:.3f} MRR={mrr:.3f}")
+        assert recall >= REAL_RECALL_AT_5_MIN, f"{label} recall@5 {recall:.3f}"
+        assert mrr >= REAL_MRR_MIN, f"{label} MRR {mrr:.3f}"
+
+
+@pytest.mark.skipif(
+    not (AD5941_HEADER and AD5941_DATASHEET), reason="set TAMGA_AD5941_HEADER and TAMGA_AD5941_DATASHEET"
+)
+def test_real_ad5941_device_specific_content(tmp_path: Path) -> None:
+    """The data sheet covers AD5940 and AD5941; AD5940-only statements are flagged for the AD5941 package."""
+    pkg = real_package(tmp_path)
+    report = check_package(pkg.root)
+    notes = report.coverage_details["device_specific"]
+    other = [n for n in notes if not n["applies_to_package"]]
+    assert {n["device"] for n in other} == {"AD5940"}
+    assert any("AIN6 (AD5940 only)" in n["excerpt"] and "ADCCON" in n["defines"] for n in other)
+    assert any("GPIO5 is available on AD5940 only" in n["excerpt"] for n in other)
+    assert any(n["device"] == "AD5941" and n["applies_to_package"] for n in notes)  # "The AD5941 has three GPIO pins"
+    out = search_packages([pkg], "AIN6", SearchFilters(), 10)
+    flagged = [
+        i for i in out.envelope.items if any(not n.applies_to_package for n in out.device_notes.get(i.chunk_id, []))
+    ]
+    assert flagged

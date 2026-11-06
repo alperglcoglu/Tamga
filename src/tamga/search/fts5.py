@@ -549,6 +549,19 @@ class Fts5SearchProvider:
         row = self._db().execute("SELECT text FROM chunks WHERE chunk_id = ?", (chunk_id,)).fetchone()
         return None if row is None else str(row[0])
 
+    def visible_chunks(self, filters: SearchFilters) -> list[tuple[str, str, DocumentProvenance, list[str]]]:
+        """(chunk id, text, citation, identifiers the chunk defines) of every visible chunk, in document order."""
+        con = self._db()
+        con.row_factory = sqlite3.Row
+        where, params = self._filter_sql(filters)
+        rows = list(
+            con.execute(f"SELECT c.* FROM chunks c WHERE {where} ORDER BY c.doc_id, c.revision, c.ordinal", params)
+        )
+        defined: dict[int, list[str]] = {}
+        for r in con.execute("SELECT chunk_rid, original FROM idents WHERE defines = 1 ORDER BY rid"):
+            defined.setdefault(int(r["chunk_rid"]), []).append(str(r["original"]))
+        return [(r["chunk_id"], r["text"], self._provenance(r, set()), defined.get(int(r["rid"]), [])) for r in rows]
+
     def known_identifiers(self, filters: SearchFilters) -> list[str]:
         """Every identifier spelling in the visible chunks."""
         con = self._db()

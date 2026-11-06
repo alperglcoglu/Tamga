@@ -11,7 +11,9 @@ Layer: application. :func:`check_package` never raises for package problems; eve
 * ``SOURCE_NOT_FOUND``: a source kept in the repo (``in_repo: true``) is missing.
 * ``SOURCE_CONFLICT``: two sources disagree on a register attribute.
 
-Warnings: external sources (``in_repo: false``) that are absent, unrecognized files in the
+Warnings: content a multi-device document restricts to another device than the package's
+(``DEVICE_SPECIFIC``, e.g. ``AIN6 (X1 only)`` in an ``X1/X2`` data sheet for an ``X2`` package),
+external sources (``in_repo: false``) that are absent, unrecognized files in the
 package folder, documents without printed page numbers, empty ``bus_protocol`` facts and
 registers whose width no source states.
 
@@ -41,11 +43,13 @@ from tamga.platform.build import (
     open_provider,
     select_register_parser,
 )
+from tamga.platform.device_notes import coverage_notes, package_devices
 from tamga.platform.recognize import recognize
 from tamga.platform.registries import Registries, default_registries
 from tamga.search.fts5 import Fts5SearchProvider
 from tamga.sources.documents.text import Vocabulary
 
+DEVICE_SPECIFIC = "DEVICE_SPECIFIC"
 NO_BLOCK_IN_SOURCE = "the structural source assigns this register to no block"
 DOCUMENT_ONLY = "defined only in a document; no structural source names it, so its block is unknown"
 
@@ -55,14 +59,17 @@ class CheckIssue:
     """One conformance finding."""
 
     severity: str
-    code: ErrorCode
+    code: ErrorCode | None
     message: str
     location: str = ""
+    label: str | None = None
+    """Shown instead of the code for findings no error code describes (e.g. ``DEVICE_SPECIFIC``)."""
 
     def render(self) -> str:
         """Single-line form."""
         loc = f" [{self.location}]" if self.location else ""
-        return f"{self.severity}: {self.code.value}{loc}: {self.message}"
+        name = self.label or (self.code.value if self.code is not None else "NOTE")
+        return f"{self.severity}: {name}{loc}: {self.message}"
 
 
 @dataclass
@@ -91,7 +98,7 @@ class CheckReport:
 
     def codes(self) -> set[ErrorCode]:
         """Error codes of all errors."""
-        return {i.code for i in self.errors}
+        return {i.code for i in self.errors if i.code is not None}
 
 
 def _roots(p: Provenance) -> list[DocumentProvenance]:
@@ -175,6 +182,9 @@ def compute_coverage(
         "cited_only": cited,
         "registers_without_width": missing_width,
         "entries": [e.model_dump(mode="json") for e in entries],
+        "device_specific": coverage_notes(pkg, provider.visible_chunks(SearchFilters(package_id=pkg.id)))
+        if provider is not None
+        else [],
     }
     return report, details
 
@@ -307,6 +317,19 @@ def check_package(root: Path, registries: Registries | None = None) -> CheckRepo
         report.warn(
             ErrorCode.PACKAGE_INVALID,
             f"{len(details['registers_without_width'])} register(s) without a sourced width (see coverage.json)",
+        )
+    other_device = [n for n in details["device_specific"] if not n["applies_to_package"]]
+    for n in other_device:
+        regs = f" (defines {', '.join(n['defines'])})" if n["defines"] else ""
+        report.issues.append(
+            CheckIssue(
+                "warning",
+                None,
+                f"content for {n['device']} only, not {', '.join(package_devices(pkg))}{regs}: "
+                f"…{str(n['excerpt'])[-160:]}",
+                str(n["citation"]).strip("[]"),
+                label=DEVICE_SPECIFIC,
+            )
         )
     report.coverage = coverage
     report.coverage_details = details

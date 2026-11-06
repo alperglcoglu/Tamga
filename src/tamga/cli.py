@@ -261,6 +261,19 @@ def search_cmd(
             "envelope": env.model_dump(mode="json"),
             "excerpts": {k: v[:600] for k, v in outcome.excerpts.items()},
             "closest_candidates": [{"name": c.name, "reason": c.reason} for c in outcome.closest],
+            "device_notes": {
+                cid: [
+                    {
+                        "device": n.device,
+                        "applies_to_package": n.applies_to_package,
+                        "kind": n.kind,
+                        "heuristic": n.heuristic,
+                        "excerpt": n.excerpt,
+                    }
+                    for n in notes
+                ]
+                for cid, notes in outcome.device_notes.items()
+            },
         }
         typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -275,6 +288,12 @@ def search_cmd(
             excerpt = " ".join(outcome.excerpts.get(item.chunk_id, "").split())[:200]
             if excerpt:
                 typer.echo(f"   {excerpt}")
+            for n in outcome.device_notes.get(item.chunk_id, []):
+                level = "note" if n.applies_to_package else "warning"
+                typer.echo(
+                    f"   {level}: DEVICE_SPECIFIC: {n.device} only"
+                    f"{'' if n.applies_to_package else ' — not this package device'}: …{n.excerpt[-160:]}"
+                )
         if env.status is not ResultStatus.ERROR and not env.items:
             typer.echo("no results")
             if outcome.closest:
