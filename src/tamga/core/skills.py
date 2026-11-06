@@ -15,7 +15,16 @@ strings only, under ``tamga-``-prefixed keys:
 | ``tamga-recommended-tools`` | tool names, comma separated | ``"register_lookup, compile_check"`` |
 | ``tamga-script-permissions`` | ``scripts/x.py (perm1 perm2)``, comma separated | ``"scripts/a.py (network)"`` |
 
-Commas inside parentheses (version ranges) do not split items. Non-``tamga-`` metadata keys
+List grammar (all list keys)::
+
+    value := "" | item ("," item)*
+    item  := " "* name [" "* "(" argument ")"] " "*
+    name  := one or more characters except space , ( )
+    argument := one or more characters except ( ), surrounding spaces trimmed
+
+Only spaces count as whitespace; tabs and line breaks are errors. Parentheses do not nest.
+Commas inside parentheses (version ranges) do not split items. Values inside ``( )`` of
+``tamga-platforms`` and ``tamga-script-permissions`` are separated by spaces. Non-``tamga-`` metadata keys
 belong to other tools and are kept untouched; unknown ``tamga-`` keys are rejected. The
 loader is a later phase; only the schema is defined here.
 """
@@ -23,6 +32,9 @@ loader is a later phase; only the schema is defined here.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from packaging.version import InvalidVersion, Version
@@ -50,43 +62,124 @@ TAMGA_METADATA_KEYS: frozenset[str] = frozenset(
     {KEY_VERSION, KEY_REQUIRES, KEY_CONFLICTS_WITH, KEY_PLATFORMS, KEY_RECOMMENDED_TOOLS, KEY_SCRIPT_PERMISSIONS}
 )
 
-_ITEM = re.compile(r"^(?P<head>[^\s()]+)(?:\s*\((?P<arg>[^()]*)\))?$")
+_FORBIDDEN_WHITESPACE = "\t\n\r\v\f"
 
 
-def split_list(value: str) -> list[str]:
-    """Split a comma-separated metadata string, ignoring commas inside parentheses."""
-    items: list[str] = []
-    depth = 0
-    current: list[str] = []
-    for ch in value:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth < 0:
-                raise ValueError(f"unbalanced parentheses in {value!r}")
-        if ch == "," and depth == 0:
-            items.append("".join(current).strip())
-            current = []
-        else:
-            current.append(ch)
-    if depth != 0:
-        raise ValueError(f"unbalanced parentheses in {value!r}")
-    items.append("".join(current).strip())
-    if items == [""]:
+class MetadataSyntaxError(ValueError):
+    """A ``tamga-*`` metadata value violates the list grammar; names key, column and problem."""
+
+    def __init__(self, key: str, value: str, column: int, problem: str) -> None:
+        self.key = key
+        self.value = value
+        self.column = column
+        self.problem = problem
+        super().__init__(f"metadata key {key!r}: {problem} at column {column} in {value!r}")
+
+
+class MetadataValueError(ValueError):
+    """A syntactically valid ``tamga-*`` item has an invalid value (unknown tool, bad range...)."""
+
+    def __init__(self, key: str, item: str, problem: str) -> None:
+        self.key = key
+        self.item = item
+        self.problem = problem
+        super().__init__(f"metadata key {key!r}, item {item!r}: {problem}")
+
+
+@dataclass(frozen=True)
+class MetadataItem:
+    """One parsed list item: ``name`` or ``name (argument)``."""
+
+    name: str
+    argument: str | None
+
+
+def parse_list(key: str, value: str) -> list[MetadataItem]:
+    """Parse a ``tamga-*`` list value (grammar in the module docstring and README §10).
+
+    Raises :class:`MetadataSyntaxError` naming ``key``, the 1-based column and the problem.
+    """
+
+    def fail(index: int, problem: str) -> MetadataSyntaxError:
+        return MetadataSyntaxError(key, value, index + 1, problem)
+
+    if not value.strip(" "):
+        for i, ch in enumerate(value):
+            if ch in _FORBIDDEN_WHITESPACE:
+                raise fail(i, "tab or line break is not allowed; use spaces")
         return []
-    if any(not i for i in items):
-        raise ValueError(f"empty item in {value!r}")
-    return items
+    segments: list[tuple[int, int]] = []
+    start = 0
+    open_at: int | None = None
+    for i, ch in enumerate(value):
+        if ch in _FORBIDDEN_WHITESPACE:
+            raise fail(i, "tab or line break is not allowed; use spaces")
+        if ch == "(":
+            if open_at is not None:
+                raise fail(i, "nested parenthesis is not allowed")
+            open_at = i
+        elif ch == ")":
+            if open_at is None:
+                raise fail(i, "')' without matching '('")
+            open_at = None
+        elif ch == "," and open_at is None:
+            segments.append((start, i))
+            start = i + 1
+    if open_at is not None:
+        raise fail(open_at, "unclosed parenthesis")
+    segments.append((start, len(value)))
+    return [_parse_item(value, s, e, fail) for s, e in segments]
 
 
-def parse_item(item: str) -> tuple[str, str | None]:
-    """Parse ``head`` or ``head (arg)`` into ``(head, arg)``."""
-    m = _ITEM.match(item.strip())
-    if m is None:
-        raise ValueError(f"malformed item {item!r}; expected 'name' or 'name (argument)'")
-    arg = m.group("arg")
-    return m.group("head"), (arg.strip() if arg is not None else None)
+def _parse_item(value: str, start: int, end: int, fail: Callable[[int, str], MetadataSyntaxError]) -> MetadataItem:
+    i = start
+    while i < end and value[i] == " ":
+        i += 1
+    if i == end:
+        raise fail(min(start, len(value) - 1) if value else 0, "empty item")
+    if value[i] == "(":
+        raise fail(i, "missing name before '('")
+    name_start = i
+    while i < end and value[i] not in " (":
+        i += 1
+    name = value[name_start:i]
+    while i < end and value[i] == " ":
+        i += 1
+    if i == end:
+        return MetadataItem(name, None)
+    if value[i] != "(":
+        raise fail(i, "whitespace inside a name; separate items with ','")
+    close = value.index(")", i)
+    argument = value[i + 1 : close].strip(" ")
+    if not argument:
+        raise fail(i, "empty argument '()'")
+    j = close + 1
+    while j < end and value[j] == " ":
+        j += 1
+    if j != end:
+        raise fail(j, "unexpected text after ')'")
+    return MetadataItem(name, argument)
+
+
+def _first_line(exc: ValueError) -> str:
+    """Short reason of a (possibly Pydantic) validation error."""
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        details = errors()
+        if details:
+            return str(details[0].get("msg", exc)).removeprefix("Value error, ")
+    return str(exc).splitlines()[0]
+
+
+@contextmanager
+def _item_errors(key: str, item: str) -> Iterator[None]:
+    """Re-raise any value error inside the block as :class:`MetadataValueError` for ``key``."""
+    try:
+        yield
+    except MetadataValueError:
+        raise
+    except ValueError as exc:
+        raise MetadataValueError(key, item, _first_line(exc)) from exc
 
 
 class SkillRequirement(TamgaModel):
@@ -153,34 +246,61 @@ class TamgaSkillMetadata(TamgaModel):
 
     @classmethod
     def from_metadata(cls, metadata: dict[str, str]) -> TamgaSkillMetadata:
-        """Parse the ``tamga-*`` string values of a ``metadata`` map."""
+        """Parse the ``tamga-*`` string values of a ``metadata`` map.
+
+        Raises :class:`MetadataSyntaxError` for grammar errors and :class:`MetadataValueError`
+        for invalid item values; both name the metadata key.
+        """
         unknown = {k for k in metadata if k.startswith(SKILL_METADATA_PREFIX)} - TAMGA_METADATA_KEYS
         if unknown:
             raise ValueError(f"unknown {SKILL_METADATA_PREFIX}* metadata keys: {sorted(unknown)}")
+
+        def items(key: str, *, argument: bool) -> list[MetadataItem]:
+            parsed = parse_list(key, metadata.get(key, ""))
+            if not argument:
+                for it in parsed:
+                    if it.argument is not None:
+                        raise MetadataValueError(key, it.name, "this key takes no '(argument)'")
+            return parsed
+
+        def words(key: str, it: MetadataItem) -> list[str]:
+            parts = (it.argument or "").split()
+            if any("," in p for p in parts):
+                raise MetadataValueError(key, it.name, "separate values inside '( )' with spaces, not ','")
+            return parts
+
         requires: list[SkillRequirement] = []
-        for item in split_list(metadata.get(KEY_REQUIRES, "")):
-            name, rng = parse_item(item)
-            requires.append(SkillRequirement(name=name, version=rng or ">=0"))
-        platforms = []
-        for item in split_list(metadata.get(KEY_PLATFORMS, "")):
-            pkg, devs = parse_item(item)
-            platforms.append(PlatformMatch(package=pkg, devices=devs.split() if devs else []))
-        scripts = []
-        for item in split_list(metadata.get(KEY_SCRIPT_PERMISSIONS, "")):
-            script, perms = parse_item(item)
-            scripts.append(
-                ScriptPermission(script=script, permissions=[HookPermission(p) for p in (perms or "").split()])
-            )
-        for key in (KEY_CONFLICTS_WITH, KEY_RECOMMENDED_TOOLS):
-            for item in split_list(metadata.get(key, "")):
-                if parse_item(item)[1] is not None:
-                    raise ValueError(f"{key} items take no argument: {item!r}")
+        for it in items(KEY_REQUIRES, argument=True):
+            with _item_errors(KEY_REQUIRES, it.name):
+                requires.append(SkillRequirement(name=it.name, version=it.argument or ">=0"))
+        platforms: list[PlatformMatch] = []
+        for it in items(KEY_PLATFORMS, argument=True):
+            with _item_errors(KEY_PLATFORMS, it.name):
+                platforms.append(PlatformMatch(package=it.name, devices=words(KEY_PLATFORMS, it)))
+        scripts: list[ScriptPermission] = []
+        for it in items(KEY_SCRIPT_PERMISSIONS, argument=True):
+            with _item_errors(KEY_SCRIPT_PERMISSIONS, it.name):
+                perms = [HookPermission(p) for p in words(KEY_SCRIPT_PERMISSIONS, it)]
+                scripts.append(ScriptPermission(script=it.name, permissions=perms))
+        conflicts = [it.name for it in items(KEY_CONFLICTS_WITH, argument=False)]
+        for name in conflicts:
+            if not re.match(SKILL_NAME_PATTERN, name):
+                raise MetadataValueError(KEY_CONFLICTS_WITH, name, "not a valid skill name")
+        tools: list[ToolName] = []
+        for it in items(KEY_RECOMMENDED_TOOLS, argument=False):
+            with _item_errors(KEY_RECOMMENDED_TOOLS, it.name):
+                tools.append(ToolName(it.name))
+        version = metadata.get(KEY_VERSION, DEFAULT_SKILL_VERSION)
+        try:
+            Version(version)
+        except InvalidVersion as exc:
+            raise MetadataValueError(KEY_VERSION, version, "not a valid version") from exc
         return cls(
-            version=metadata.get(KEY_VERSION, DEFAULT_SKILL_VERSION),
+            version=version,
             requires=requires,
-            conflicts_with=split_list(metadata.get(KEY_CONFLICTS_WITH, "")),
+            conflicts_with=conflicts,
             platforms=platforms,
-            recommended_tools=[ToolName(t) for t in split_list(metadata.get(KEY_RECOMMENDED_TOOLS, ""))],
+            recommended_tools=tools,
             script_permissions=scripts,
         )
 

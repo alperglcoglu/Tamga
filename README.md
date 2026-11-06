@@ -426,6 +426,58 @@ metadata:
 ```
 
 Bilinmeyen `tamga-*` anahtarı reddedilir; başka araçlara ait anahtarlar olduğu gibi kalır.
+Standart anahtarların tamamı (`name`, `description`, `license`, `compatibility`, `metadata`,
+`allowed-tools`) kabul edilir.
+
+#### Liste değerlerinin dilbilgisi (`ad (argüman)` biçimi)
+
+`tamga-requires`, `tamga-conflicts-with`, `tamga-platforms`, `tamga-recommended-tools` ve
+`tamga-script-permissions` aynı dilbilgisini kullanır (`tamga-version` tek bir sürüm dizgisidir):
+
+```
+değer    := "" | öğe ("," öğe)*
+öğe      := " "* ad [" "* "(" argüman ")"] " "*
+ad       := boşluk , ( ) dışında bir veya daha çok karakter
+argüman  := ( ) dışında bir veya daha çok karakter; baştaki/sondaki boşluklar atılır
+```
+
+Kurallar:
+
+- Öğeler virgülle ayrılır; **parantez içindeki virgüller bölmez** (sürüm aralığı `>=1.0,<2.0` için).
+- Parantezler iç içe olamaz; her `(` kapanmalıdır; argüman boş olamaz.
+- Boşluk olarak yalnızca boşluk karakteri geçerlidir; sekme ve satır sonu hatadır. Öğe ve `(`
+  çevresindeki boşluklar serbesttir, **ad içinde boşluk olamaz**.
+- `tamga-platforms` ve `tamga-script-permissions` argümanındaki değerler boşlukla ayrılır.
+- `tamga-conflicts-with` ve `tamga-recommended-tools` argüman almaz.
+
+Geçerli örnekler:
+
+| Anahtar | Değer | Sonuç |
+|---|---|---|
+| `tamga-requires` | `"c-style (>=1.0,<2.0), base-rules"` | `c-style` `>=1.0,<2.0`; `base-rules` her sürüm |
+| `tamga-requires` | `"c-style(>=1.0)"` | `(` öncesinde boşluk gerekmez |
+| `tamga-platforms` | `"  fake_ic  ( FAKE-IC   FAKE-IC2 ) , other_pkg"` | kenar ve ara boşluklar serbest |
+| `tamga-script-permissions` | `"scripts/check.py (read_workspace run_subprocess), scripts/fmt.py"` | ikinci script izinsiz |
+| herhangi biri | `""` | boş liste |
+
+Geçersiz örnekler (hata mesajı anahtar adını, 1 tabanlı sütunu ve sorunu söyler):
+
+| Değer | Sorun | Mesaj (özet) |
+|---|---|---|
+| `"c-style (>=1.0"` | kapanmayan parantez | `metadata key 'tamga-requires': unclosed parenthesis at column 9 …` |
+| `"a b)"` | eşi olmayan `)` | `')' without matching '('` |
+| `"a (b (c))"` | iç içe parantez | `nested parenthesis is not allowed` |
+| `"a,,b"`, `",a"`, `"a,"` | boş öğe | `empty item` |
+| `"c style"` | ad içinde boşluk | `whitespace inside a name; separate items with ','` |
+| `"a (b) c"` | `)` sonrasında metin | `unexpected text after ')'` |
+| `"a ()"` | boş argüman | `empty argument '()'` |
+| `"(x)"` | adsız argüman | `missing name before '('` |
+| sekme / satır sonu içeren değer | yanlış boşluk | `tab or line break is not allowed; use spaces` |
+| `"fake_ic (A, B)"` (`tamga-platforms`) | argümanda virgül | `metadata key 'tamga-platforms', item 'fake_ic': separate values inside '( )' with spaces, not ','` |
+| `"register_lookup (fast)"` (`tamga-recommended-tools`) | argüman almayan anahtar | `this key takes no '(argument)'` |
+
+Dilbilgisi hataları `MetadataSyntaxError`, değer hataları (bilinmeyen araç, geçersiz sürüm
+aralığı, bilinmeyen izin) `MetadataValueError` olarak yükselir; ikisi de anahtar adını taşır.
 Ayrıştırılmış görünüm `SkillFrontmatter.tamga` (`TamgaSkillMetadata`) ile alınır.
 
 ## 11. Test ve doğrulama
@@ -528,16 +580,16 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | Bellek eşlemeli harici entegreler (`peripheral_ic` + `memory_mapped`) desteklenmeli mi? | Şimdilik hayır; planlanan | Doğrulayıcı "not supported yet (planned)" mesajıyla reddeder; §13'te planlananlar listesinde |
 | "En yeni revizyon" nasıl belirlenir? | `platform.yaml`'da açık `supersedes` alanıyla | `SourceEntry.supersedes` + şema doğrulaması mevcut; arama filtresinde çözümleme Faz 2 |
 | Tamga skill uzantıları nerede durur? | Standart `metadata` haritasının altında, `tamga-` önekli, yalnızca string değerli | `SkillFrontmatter` + `TamgaSkillMetadata`; üst düzey uzantı anahtarları reddedilir |
+| Liste değerleri hangi biçimde yazılır? | `ad (argüman)`, virgülle ayrılmış (onaylandı) | Dilbilgisi §10'da; hatalar anahtar adı + sütun + sorunla raporlanır |
 
-### Açık kalanlar
+### Açık kalan 4 soru
 
-1. `partial_identifier` yalnızca sorgu → aday yönünde (sorgu adayın alt dizisi) tanımlı; ters
-   yön (aday sorgunun alt dizisi) de kısmi sayılmalı mı?
-2. `serve` iskeleti Faz 3'e kadar hangi kodla çıkmalı? (Şu an config geçerliyse 2.)
-3. `compile_check` için toolchain sürüm aralığı uyuşmazlığı Faz 3'te de engelleyici mi olacak,
-   yoksa uyarı mı?
-4. Dizi indeksleri köşeli parantezle yazıldığında (`ECAP[1]`) `ECAP1` ile eşdeğer mi sayılmalı?
-   Şu an `ECAP_1` anahtarına normalize olur ve `ECAP1` ile eşleşmez.
+| # | Soru | Şu anki davranış |
+|---|---|---|
+| 1 | `partial_identifier` ters yönde de (aday sorgunun alt dizisi) kısmi sayılmalı mı? | Yalnızca sorgu → aday yönü: `MODER` ~ `GPIOA_MODER` kısmi, tersi eşleşmez |
+| 2 | `serve` iskeleti Faz 3'e kadar hangi kodla çıkmalı? | Config geçerliyse 2, config hatasında 2, eksik araçta 3 |
+| 3 | `compile_check`'te toolchain sürüm aralığı uyuşmazlığı Faz 3'te de engelleyici mi, yoksa uyarı mı? | `check-config`'te zorunlu toolchain için engelleyici (çıkış 3), `required: false` ise uyarı |
+| 4 | Köşeli parantezli indeksler (`ECAP[1]`) `ECAP1` ile eşdeğer mi sayılmalı? | `ECAP[1]` → `ECAP_1` anahtarı; `ECAP1` ile eşleşmez |
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
 

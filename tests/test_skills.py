@@ -12,9 +12,11 @@ from tamga.constants import SKILL_METADATA_PREFIX
 from tamga.core.hooks import HookPermission
 from tamga.core.skills import (
     TAMGA_METADATA_KEYS,
+    MetadataSyntaxError,
+    MetadataValueError,
     SkillFrontmatter,
     TamgaSkillMetadata,
-    split_list,
+    parse_list,
 )
 from tamga.core.tool_names import ToolName
 
@@ -125,19 +127,113 @@ def test_conflict_must_be_explicit_and_consistent() -> None:
         _load(**{"tamga-conflicts-with": "c-style"})
 
 
+def test_all_standard_frontmatter_keys_are_accepted() -> None:
+    data = {
+        "name": "fake-skill",
+        "description": "Uses every standard Agent Skills frontmatter key.",
+        "license": "Apache-2.0",
+        "compatibility": "Requires a C99 host compiler.",
+        "metadata": {"author": "someone-else", "tamga-version": "1.2.3"},
+        "allowed-tools": "Bash(gcc:*) Read",
+    }
+    fm = SkillFrontmatter.model_validate(data)
+    assert fm.name == "fake-skill"
+    assert fm.license == "Apache-2.0"
+    assert fm.compatibility == "Requires a C99 host compiler."
+    assert fm.allowed_tools == "Bash(gcc:*) Read"
+    assert fm.metadata == {"author": "someone-else", "tamga-version": "1.2.3"}
+    assert fm.tamga.version == "1.2.3"
+    assert set(fm.model_dump(by_alias=True)) == set(data)
+
+
+def test_compatibility_length_limit() -> None:
+    with pytest.raises(ValidationError):
+        SkillFrontmatter.model_validate({"name": "x", "description": "d", "compatibility": "c" * 501})
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
         ("", []),
-        ("a, b ,c", ["a", "b", "c"]),
-        ("x (>=1.0,<2.0), y", ["x (>=1.0,<2.0)", "y"]),
+        ("   ", []),
+        ("a", [("a", None)]),
+        ("a, b ,c", [("a", None), ("b", None), ("c", None)]),
+        ("x (>=1.0,<2.0), y", [("x", ">=1.0,<2.0"), ("y", None)]),
+        ("x(>=1.0)", [("x", ">=1.0")]),
+        ("  pkg   (  DEV-A   DEV-B )  ", [("pkg", "DEV-A   DEV-B")]),
     ],
 )
-def test_split_list(value: str, expected: list[str]) -> None:
-    assert split_list(value) == expected
+def test_parse_list_valid(value: str, expected: list[tuple[str, str | None]]) -> None:
+    assert [(i.name, i.argument) for i in parse_list("tamga-requires", value)] == expected
 
 
-@pytest.mark.parametrize("value", ["a,,b", "a (b", "a b)", "a,"])
-def test_split_list_rejects_malformed(value: str) -> None:
-    with pytest.raises(ValueError):
-        split_list(value)
+@pytest.mark.parametrize(
+    ("value", "column", "problem"),
+    [
+        ("c-style (>=1.0", 9, "unclosed parenthesis"),
+        ("a (b", 3, "unclosed parenthesis"),
+        ("a (b (c))", 6, "nested parenthesis"),
+        ("a b)", 4, "')' without matching '('"),
+        ("a,,b", 3, "empty item"),
+        (",a", 1, "empty item"),
+        ("a,", 2, "empty item"),
+        ("a, ,b", 3, "empty item"),
+        ("c style", 3, "whitespace inside a name"),
+        ("a (b) c", 7, "unexpected text after ')'"),
+        ("a ()", 3, "empty argument"),
+        ("a (   )", 3, "empty argument"),
+        ("(x)", 1, "missing name before '('"),
+        ("a,\tb", 3, "tab or line break"),
+        ("a\nb", 2, "tab or line break"),
+    ],
+)
+def test_syntax_errors_name_key_column_and_problem(value: str, column: int, problem: str) -> None:
+    with pytest.raises(MetadataSyntaxError) as info:
+        parse_list("tamga-requires", value)
+    err = info.value
+    assert (err.key, err.column) == ("tamga-requires", column)
+    assert problem in err.problem
+    assert "'tamga-requires'" in str(err) and f"column {column}" in str(err)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "tamga-requires",
+        "tamga-conflicts-with",
+        "tamga-platforms",
+        "tamga-recommended-tools",
+        "tamga-script-permissions",
+    ],
+)
+def test_frontmatter_syntax_error_reports_the_key(key: str) -> None:
+    with pytest.raises(ValidationError) as info:
+        _load(**{key: "first (unclosed"})
+    message = str(info.value)
+    assert f"metadata key '{key}'" in message
+    assert "unclosed parenthesis" in message
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "problem"),
+    [
+        ("tamga-recommended-tools", "register_lookup, guess_register", "guess_register"),
+        ("tamga-recommended-tools", "register_lookup (fast)", "takes no '(argument)'"),
+        ("tamga-conflicts-with", "Legacy_Driver", "not a valid skill name"),
+        ("tamga-requires", "c-style (soon)", "invalid version range"),
+        ("tamga-platforms", "fake_ic (FAKE-IC, FAKE-IC2)", "spaces, not ','"),
+        ("tamga-script-permissions", "scripts/a.py (teleport)", "teleport"),
+        ("tamga-version", "not-a-version", "not a valid version"),
+    ],
+)
+def test_value_errors_name_key_item_and_problem(key: str, value: str, problem: str) -> None:
+    with pytest.raises(ValidationError) as info:
+        _load(**{key: value})
+    message = str(info.value)
+    assert f"metadata key '{key}'" in message
+    assert problem in message
+
+
+def test_metadata_errors_are_value_errors() -> None:
+    assert issubclass(MetadataSyntaxError, ValueError)
+    assert issubclass(MetadataValueError, ValueError)
