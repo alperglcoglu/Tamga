@@ -22,8 +22,9 @@ naming convention, not part of the name.
 Words (and weak identifiers) are searched with BM25. Hits are ordered by tier, kind, occurrences
 and document order; a chunk appears once at its best tier. The *defines* flag is reported on the
 hit (``defines_identifier``) but not used for ordering here: the fusion layer applies definition
-priority and marks it as a heuristic. Superseded revisions are hidden unless a revision filter is
-given (:class:`~tamga.search.revisions.RevisionIndex`).
+priority and marks it as a heuristic. It is used only when the hit list is cut at ``limit``: a
+defining chunk is never dropped in favour of a chunk of the same tier that only mentions the name.
+Superseded revisions are hidden unless a revision filter is given (:class:`~tamga.search.revisions.RevisionIndex`).
 
 ``upsert`` is idempotent on ``chunk_id`` (a re-indexed chunk replaces its rows);
 ``delete_by_source_hash`` removes the chunks of a replaced file.
@@ -495,7 +496,7 @@ class Fts5SearchProvider:
                 lexical.append(_ChunkHit(rid=r["rid"], tier=MatchTier.LEXICAL, kind=None, score=-float(r["score"])))
             rows.update({r["rid"]: r for r in self._rows(con, [h.rid for h in lexical])})
         out: list[ProviderHit] = []
-        for rank, h in enumerate([*ordered, *lexical][:limit], start=1):
+        for rank, h in enumerate(_keep_definitions([*ordered, *lexical], limit), start=1):
             out.append(
                 ProviderHit(
                     provider_id=self._id,
@@ -592,6 +593,24 @@ class Fts5SearchProvider:
     def indexed_hashes(self) -> set[str]:
         """Source hashes that have chunks in the index."""
         return {str(r[0]) for r in self._db().execute("SELECT DISTINCT source_hash FROM chunks")}
+
+
+def _keep_definitions(hits: list[_ChunkHit], limit: int) -> list[_ChunkHit]:
+    """The first ``limit`` hits, never cutting a defining chunk for a mere mention.
+
+    A chunk defining the identifier is kept before one that only mentions it in the same tier. The order stays the provider's (tier, kind, occurrences);
+    moving definitions first is left to the fusion layer, which marks it as a heuristic.
+    """
+    if len(hits) <= limit:
+        return hits
+
+    def key(item: tuple[int, _ChunkHit]) -> tuple[int, int, int, int]:
+        pos, h = item
+        sub = MATCH_KIND_SUBRANK[h.kind] if h.kind else 0
+        return (-MATCH_TIER_RANK[h.tier], -sub, 0 if h.defines else 1, pos)
+
+    chosen = sorted(enumerate(hits), key=key)[:limit]
+    return [h for _, h in sorted(chosen, key=lambda item: item[0])]
 
 
 def _index_spellings(key: str) -> set[str]:

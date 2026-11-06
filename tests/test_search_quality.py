@@ -249,3 +249,17 @@ def test_real_ad5941_package(tmp_path: Path) -> None:
     assert items and items[0].match_tier is MatchTier.EXACT_IDENTIFIER
     assert items[0].provenance.pdf_pages is not None and items[0].provenance.table is not None
     assert "AFECON" in (run(pkg, "AFECON").excerpts.get(items[0].chunk_id) or "")
+
+
+@pytest.mark.parametrize("limit", [1, 2, 10])
+def test_definition_survives_a_small_limit(fake_package: Package, limit: int) -> None:
+    """A defining chunk survives a small limit (regression from the real data sheet with --limit 3).
+
+    The defining chunk has fewer occurrences than a mention, so cutting at the limit before fusion
+    used to drop it.
+    """
+    items = search_packages([fake_package], "FKGPIO", SearchFilters(), limit).envelope.items
+    assert (page(items[0]), items[0].provenance.section) == ("3", "3")
+    assert len(items) == min(limit, 2)
+    if limit >= 2:
+        assert items[0].ranking_notes == [RankingNote.DEFINITION_PRIORITY]
