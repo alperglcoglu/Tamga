@@ -1,7 +1,7 @@
 """Recognize the files of a package folder by parser scores (content first, never extension only).
 
 Layer: application. Every file under the package folder (recursively; ``platform.yaml``,
-``.index/``, ``skills/`` and hidden files excluded) is scored by every register source parser
+a root ``README``, ``.index/``, ``skills/`` and hidden files excluded) is scored by every register source parser
 and every document parser of the registries. The highest positive score decides the source kind
 (and, for C headers, the sub-format). A score below :data:`CERTAIN_SCORE` is a guess that init
 asks about (or records as an assumption). Files no parser accepts are reported as unrecognized.
@@ -18,6 +18,8 @@ from tamga.core.registry import best_parser
 from tamga.platform.registries import Registries
 
 CERTAIN_SCORE = 0.8
+_PACKAGE_NOTES = frozenset({Path("README.md"), Path("README.txt"), Path("README")})
+"""Human notes at the package root (e.g. where to get a vendor file); never sources."""
 _SKIPPED_DIRS = frozenset({PLATFORM_INDEX_DIRNAME, "skills", "__pycache__"})
 
 
@@ -45,7 +47,7 @@ def package_files(root: Path) -> list[Path]:
         rel = path.relative_to(root)
         if not path.is_file() or any(p.startswith(".") or p in _SKIPPED_DIRS for p in rel.parts[:-1]):
             continue
-        if rel.name.startswith(".") or rel == Path(PLATFORM_MANIFEST_FILENAME):
+        if rel.name.startswith(".") or rel == Path(PLATFORM_MANIFEST_FILENAME) or rel in _PACKAGE_NOTES:
             continue
         out.append(rel)
     return out

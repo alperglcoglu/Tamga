@@ -284,3 +284,11 @@ def test_missing_in_repo_source_is_not_kept(fresh_fake_package: Path) -> None:
     out = run_init(InitOptions(fresh_fake_package, True), NonInteractivePrompter())
     assert out.manifest is not None
     assert "headers/fake_afe.h" not in {s.path.as_posix() for s in out.manifest.sources}
+
+
+def test_package_readme_is_a_note_not_a_source(tmp_path: Path) -> None:
+    root = write_fake_package(tmp_path / "pkg", with_rev_a=False, with_app_note=False)
+    (root / "README.md").write_text("where to get the vendor header\n", encoding="utf-8")
+    (root / "docs" / "README.md").write_text("not at the root: still reported\n", encoding="utf-8")
+    out = run_init(InitOptions(root, True, **OPTS), NonInteractivePrompter())  # type: ignore[arg-type]
+    assert sorted(out.report.unrecognized) == ["docs/README.md", "docs/notes.txt"]
