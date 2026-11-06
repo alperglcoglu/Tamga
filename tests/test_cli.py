@@ -79,36 +79,43 @@ def test_check_config_without_fts5(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "code", "message"),
     [
-        ["platform", "init", "somewhere"],
-        ["platform", "init", "somewhere", "--non-interactive"],
-        ["platform", "check", "somewhere"],
-        ["platform", "reindex", "somewhere"],
-        ["search", "FAKE_REG"],
-        [
-            "search",
-            "FAKE_REG",
-            "--package",
-            "p",
-            "--doc-type",
-            "pdf_datasheet",
-            "--doc-id",
-            "d",
-            "--revision",
-            "Z",
-            "--section",
-            "1",
-            "--source",
-            "f.pdf",
-            "--json",
-        ],
+        (["platform", "init", "somewhere"], ExitCode.INVALID_INPUT, "not a directory"),
+        (["platform", "init", "somewhere", "--non-interactive"], ExitCode.INVALID_INPUT, "not a directory"),
+        (["platform", "check", "somewhere"], ExitCode.CONFORMANCE_FAILED, "PACKAGE_INVALID"),
+        (["platform", "reindex", "somewhere"], ExitCode.INDEXING_FAILED, "PACKAGE_INVALID"),
+        (["search", "FAKE_REG"], ExitCode.SEARCH_UNAVAILABLE, "SEARCH_UNAVAILABLE"),
+        (
+            [
+                "search",
+                "FAKE_REG",
+                "--package",
+                "p",
+                "--doc-type",
+                "pdf_datasheet",
+                "--doc-id",
+                "d",
+                "--revision",
+                "Z",
+                "--section",
+                "1",
+                "--source",
+                "f.pdf",
+                "--json",
+            ],
+            ExitCode.SEARCH_UNAVAILABLE,
+            "SEARCH_UNAVAILABLE",
+        ),
     ],
 )
-def test_unimplemented_commands_exit_not_implemented(args: list[str]) -> None:
+def test_phase2_commands_report_real_errors(
+    args: list[str], code: ExitCode, message: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # no package folder and no config here
     result = runner.invoke(app, args)
-    assert result.exit_code == ExitCode.NOT_IMPLEMENTED, result.output
-    assert "not implemented" in result.output
+    assert result.exit_code == code, result.output
+    assert message in result.output
 
 
 def test_contract_error_codes_are_not_used_for_unimplemented_commands() -> None:
@@ -118,7 +125,7 @@ def test_contract_error_codes_are_not_used_for_unimplemented_commands() -> None:
 
     tree = ast.parse(Path(cli_module.__file__).read_text(encoding="utf-8"))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_not_implemented"]
-    assert len(calls) == 5
+    assert len(calls) == 1  # only `serve` (phase 3) is still a skeleton
     assert all(len(c.args) == 2 for c in calls), "_not_implemented must not take an exit code"
 
 

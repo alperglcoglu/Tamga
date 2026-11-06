@@ -7,3 +7,6 @@ __pycache__/
 dist/
 build/
 platforms/*/.index/
+# Vendor files of platform packages stay out of the repository (platform.yaml keeps path + sha256).
+platforms/ad5941/headers/*.h
+platforms/ad5941/docs/*.pdf

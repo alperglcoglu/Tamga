@@ -49,9 +49,11 @@ olabilir. Tamga, ajana **deterministik araçlar** sağlar:
 İlk gerçek kullanım: SPI üzerinden erişilen harici bir analog front-end entegresi için platform
 bağımsız C sürücüsü. Sistem aynı sözleşmelerle bellek eşlemeli MCU'ları da destekler.
 
-> **Bu depo şu an Faz 1'dedir.** Faz 1 yalnızca sözleşmeleri (arayüzler, modeller) ve tek tam
-> implementasyon olarak config yükleyiciyi (`tamga check-config`) içerir. Aşağıda her özellik
-> **mevcut** veya **planlanan** olarak işaretlidir; bkz. [§13](#13-faz-durumu-mevcut-ve-planlanan).
+> **Bu depo şu an Faz 2'dedir.** Faz 1 sözleşmeleri ve `check-config`'i; Faz 2 `platform init /
+> check / reindex / list`, `search`, kaynak parser'larını (ADI ve CMSIS header, SVD, register_json,
+> PDF) ve SQLite FTS5 arama sağlayıcısını içerir. İlk gerçek paket: `platforms/ad5941/`. Aşağıda
+> her özellik **mevcut** veya **planlanan** olarak işaretlidir; bkz.
+> [§13](#13-faz-durumu-mevcut-ve-planlanan).
 
 ## 2. Mimari ve katmanlar
 
@@ -116,9 +118,9 @@ Core hiçbir somut cihaz adına referans vermez.
 | PyYAML | `tamga.yaml` ve `platform.yaml` okuma | mevcut |
 | packaging | Sürüm aralıkları (`core_api_version`, toolchain sürümü) | mevcut |
 | MCP Python SDK (`mcp>=2,<3`, `mcp.server.mcpserver.MCPServer`) | MCP sunucusu; ilk transport stdio | imzalar mevcut, gövdeler planlanan (Faz 3) |
-| SQLite FTS5 (`sqlite3`) | Doküman araması | config'te yetenek testi mevcut; sağlayıcı planlanan (Faz 2) |
-| pypdfium2 / pypdf | PDF metni, metadata, outline, sayfa etiketleri (`PdfBackend` arkasında) | arayüz mevcut; backend planlanan (Faz 2) |
-| cmsis-svd | SVD ayrıştırma | planlanan (Faz 5) |
+| SQLite FTS5 (`sqlite3`) | Doküman araması: metin (unicode61 + BM25), identifier anahtar tablosu, trigram | mevcut |
+| pypdfium2 `==5.14.0` / pypdf `>=6,<7` | PDF metni, metadata, outline, sayfa etiketleri (`PdfBackend` arkasında; pypdf yedek backend) | mevcut |
+| cmsis-svd `>=0.6,<0.7` | SVD ayrıştırma (derivedFrom, dim, cluster) | parser mevcut (fixture ile test); gerçek SVD paketi Faz 5 |
 | pyelftools | ELF bellek profili | planlanan (Faz 6) |
 | gcc, arm-none-eabi-gcc, tiarmclang | Derleme doğrulaması (subprocess) | config'te varlık/sürüm kontrolü mevcut; `compile_check` planlanan (Faz 3) |
 | cppcheck, clang-tidy | Statik analiz (kural kontrolü bulguları) | config'te varlık kontrolü mevcut; araç planlanan |
@@ -138,10 +140,12 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 ├── docs/
 │   └── tool_profiles.md                Araçların compact/standard/full profil davranış tablosu.
 ├── platforms/
-│   └── example_ic/                     Örnek boş platform paketi iskeleti (tamamen sahte veri).
-│       ├── platform.yaml               Paket manifesti örneği (init tarafından üretilecek biçim).
-│       ├── docs/  headers/  svd/  skills/   Kaynak doküman, header, SVD ve pakete özgü skill klasörleri.
-│       └── .index/                     (üretilir, git'e girmez) Doküman indeksi ve kapsama raporu.
+│   ├── example_ic/                     Örnek boş platform paketi iskeleti (tamamen sahte veri).
+│   │   ├── platform.yaml               Paket manifesti örneği.
+│   │   ├── docs/  headers/  svd/  skills/   Kaynak doküman, header, SVD ve pakete özgü skill klasörleri.
+│   │   └── .index/                     (üretilir, git'e girmez) Doküman indeksi ve kapsama raporu.
+│   └── ad5941/                         İlk gerçek paket (SPI harici entegre); platform.yaml init ile üretildi.
+│       └── headers/ docs/              Vendor dosyaları git'e girmez (.gitignore); manifest yol + sha256 tutar.
 ├── src/tamga/
 │   ├── __init__.py                     Paket kökü; sürümü sabitler modülünden yayınlar.
 │   ├── constants.py                    Ürün adı, CLI adı, paket adı, config dosya adı ve sürümlerin tek kaynağı.
@@ -173,11 +177,37 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   └── config_loader.py            Config, paket, harici araç ve FTS5 denetimi (tek tam implementasyon).
 │   ├── sources/
 │   │   ├── __init__.py                 Kaynak katmanı açıklaması.
-│   │   ├── registers/__init__.py       Register parser'larının yeri (Faz 2+).
+│   │   ├── registers/
+│   │   │   ├── c_macros.py             #define/banner tarayıcı ve güvenli tamsayı ifade değerlendirici (C parser değil).
+│   │   │   ├── adi_header.py           ADI REG_/BITP_/BITM_/ENUM_ header parser'ı (+ SPICMD_ komut kodları).
+│   │   │   ├── cmsis_header.py         CMSIS _TypeDef/_BASE/_Pos/_Msk header parser'ı.
+│   │   │   ├── svd.py                  cmsis-svd üzerine SVD parser'ı (derivedFrom, dim → alias, cluster).
+│   │   │   ├── register_json.py        Şema doğrulamalı register_json parser'ı.
+│   │   │   ├── hints.py                SourceHints: register dışı kaynak bilgileri (önek, blok, komut kodu, alias).
+│   │   │   └── database.py             MergedRegisterDatabase: çok kaynak birleştirme + SOURCE_CONFLICT kaydı.
 │   │   └── documents/
-│   │       ├── __init__.py             Doküman parser'larının yeri (Faz 2).
-│   │       └── pdf_backend.py          PdfBackend sözleşmesi ve kütüphane karşılaştırması.
-│   ├── search/__init__.py              Arama sağlayıcılarının yeri (FTS5, Faz 2).
+│   │       ├── pdf_backend.py          PdfBackend sözleşmesi ve (doğrulanmış) kütüphane karşılaştırması.
+│   │       ├── pdfium_backend.py       pypdfium2 backend'i (birincil).
+│   │       ├── pypdf_backend.py        pypdf backend'i (yedek).
+│   │       ├── text.py                 Ligatür/özel karakter temizliği, bölünmüş identifier birleştirme, identifier çıkarma.
+│   │       ├── pdf_identity.py         PDF türü, doküman kimliği, revizyon önerisi (kesinlik bilgisiyle).
+│   │       └── pdf_parser.py           PDF DocumentParser: sayfa eşleme, bölüm, tablo/şekil, parça, tanım işareti.
+│   ├── search/
+│   │   ├── fts5.py                     FTS5 SearchProvider: metin/BM25, identifier anahtar tablosu, trigram.
+│   │   ├── query.py                    Sorguyu identifier adayları ve kelimelere ayırma (FTS5 sözdizimi geçirilmez).
+│   │   └── revisions.py                supersedes ile en yeni revizyon çözümü ve belirsizlik tespiti.
+│   ├── platform/                       Uygulama katmanı: paket iş akışları (core bunu import etmez).
+│   │   ├── registries.py               Entry point'lerden parser/backend kayıt defterleri.
+│   │   ├── recognize.py                Klasördeki dosyaları parser skorlarıyla tanıma.
+│   │   ├── prompter.py                 init soruları: etkileşimli, betikli, etkileşimsiz (varsayım kaydı).
+│   │   ├── build.py                    Paket yükleme, register DB kurma, doküman (yeniden) indeksleme.
+│   │   ├── init.py                     platform init akışı.
+│   │   ├── check.py                    platform check: conformance + kapsama raporu.
+│   │   ├── reindex.py                  platform reindex.
+│   │   ├── discovery.py                Paket keşfi: geçersiz paket loglanır ve atlanır.
+│   │   ├── search_service.py           Paketler üzerinde arama (+ uyarılar, en yakın adaylar).
+│   │   ├── manifest_io.py              platform.yaml yazımı (varsayımlar yorum başlığında).
+│   │   └── store.py                    .index/ düzeni ve JSON dosyaları.
 │   ├── tools/
 │   │   ├── __init__.py                 Araç katmanı açıklaması.
 │   │   ├── models.py                   Dokuz aracın Pydantic giriş/çıkış modelleri.
@@ -204,7 +234,21 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── test_structured_log.py          JSON log ve çağrı kimliği ilişkilendirmesi.
     ├── test_tools.py                   Araç modelleri ve MCPServer kaydı.
     ├── test_cli.py                     CliRunner ile tüm iç içe komutlar ve çıkış kodları.
-    └── test_architecture.py            İmport yönü, sabitler modülü, dosya docstring'leri.
+    ├── test_architecture.py            İmport yönü, sabitler modülü, dosya docstring'leri, core'da yeni FTS5 kodu yok.
+    ├── pdf_synth.py / fake_package.py  Sentetik PDF üretici ve sahte paket kurucu (header + 2 revizyon datasheet + app note).
+    ├── conftest.py                     Oturum başına bir kez kurulan sahte paket.
+    ├── fixtures/                       Sahte ADI tarzı header, CMSIS tarzı header, SVD.
+    ├── test_pdf_backends.py            İki backend'in gerçek PDF'le doğrulanması (TODO(verify) kapanışı).
+    ├── test_document_text.py           Ligatür, bölünmüş identifier, identifier çıkarma.
+    ├── test_pdf_identity.py            Tür/kimlik/revizyon tanıma ve kesinlik.
+    ├── test_pdf_parser.py              Sayfa eşleme, bölüm, tablo, parça, tanım işareti, determinizm.
+    ├── test_register_parsers.py        ADI/CMSIS header, SVD, register_json, makro değerlendirme.
+    ├── test_register_database.py       Birleştirme, SOURCE_CONFLICT, yalnızca kimlik eşleşmesiyle lookup.
+    ├── test_fts5_provider.py           Idempotent upsert, silmeler, filtreler, revizyon, degrade, sahte 2. sağlayıcı.
+    ├── test_search_quality.py          13 arama kalite senaryosu, altın set (recall@5, MRR), isteğe bağlı gerçek AD5941.
+    ├── test_platform_init.py           init: tanıma, sorular, varsayımlar, user_input provenance, cited öneriler.
+    ├── test_conformance.py             Tüm paketlere parametrik conformance + 3 kasıtlı bozuk paket.
+    └── test_cli_platform.py            init/check/reindex/list/search uçtan uca (CliRunner).
 ```
 
 ## 5. Kurulum ve çalıştırma
@@ -229,18 +273,31 @@ Gereksinim: Python 3.11+, uv. Harici derleyiciler/analizörler yalnızca config'
 | Komut | Argümanlar | Başarı | Hata | Faz 1 durumu |
 |---|---|---|---|---|
 | `tamga check-config` | `<config.yaml>` | 0 | 2: geçersiz config, 3: eksik harici araç | **mevcut** |
-| `tamga platform init` | `<klasör> [--non-interactive]` | 0 | 2: geçersiz girdi, 4: tanınamayan zorunlu bilgi | planlanan (Faz 2'ye kadar → 9) |
-| `tamga platform check` | `<klasör>` | 0 | 5: conformance hatası | planlanan (Faz 2'ye kadar → 9) |
-| `tamga platform reindex` | `<klasör>` | 0 | 6: indeksleme hatası | planlanan (Faz 2'ye kadar → 9) |
-| `tamga platform list` | `[--config <yaml>]` | 0 | — | config'teki paketleri listeler |
-| `tamga search` | `<sorgu> [--package] [--doc-type] [--doc-id] [--revision] [--section] [--source] [--json]` | 0 | 7: arama motoru kullanılamıyor | planlanan (Faz 2'ye kadar → 9) |
+| `tamga platform init` | `<klasör> [--non-interactive] [--device ID] [--device-name AD] [--kind mcu\|peripheral_ic] [--access-model memory_mapped\|spi\|i2c]` | 0 | 2: geçersiz girdi, 4: tanınamayan zorunlu bilgi | **mevcut** |
+| `tamga platform check` | `<klasör>` | 0 | 5: conformance hatası | **mevcut** |
+| `tamga platform reindex` | `<klasör> [--force]` | 0 | 6: indeksleme hatası | **mevcut** |
+| `tamga platform list` | `[--config <yaml>] [--platforms-dir <klasör>]...` | 0 | — | **mevcut**; geçersiz paketler hata koduyla "skipped" |
+| `tamga search` | `<sorgu> [--package] [--device] [--doc-type] [--doc-id] [--revision] [--section] [--source] [--limit] [--config] [--platforms-dir]... [--json]` | 0 | 7: arama motoru kullanılamıyor | **mevcut** |
 | `tamga serve` | `--config <yaml>` | 0 | 2, 3 | config'i doğrular (gerçek hatada 2/3); sunucu planlanan (Faz 3'e kadar → 9) |
 
 Tüm çıkışlar `tamga.core.exit_codes.ExitCode` üzerinden yapılır. Tire'li tek kelime komutlar
 (`platform-init` vb.) yoktur.
 
+`--device/--device-name/--kind/--access-model` (Faz 2'de eklenen, geriye uyumlu seçenekler):
+dokümanlardan çıkarılamayan zorunlu bilgileri `--non-interactive` modda vermenin yoludur; değerler
+`user_input` provenance'ıyla (`context: "platform init: --kind"`) kaydedilir. `search` paketleri
+şuradan bulur: `--platforms-dir` ve/veya `--config`; ikisi de yoksa çalışma dizinindeki `tamga.yaml`,
+o da yoksa `./platforms`.
+
+Örnek (`tamga search REG_AFE_AFECON` benzeri bir sorgu, sahte paket):
+
+```
+1. [normalized_identifier/prefix_stripped] [FAKE-DS-0042 datasheet Rev. B, s. 7, Bölüm 6.2, Tablo 11]
+   6.2 Register Details Fake AFE Configuration Register Address 0x00002000, Reset: 0x00080000, Name: FKAFECON ...
+```
+
 **`9: NOT_IMPLEMENTED`** — sözleşmede tanımlı olup fazı henüz gelmemiş komutların ortak çıkış
-kodudur. Tablodaki hata kodları (2–7) yalnızca **gerçek hatalarda** kullanılır; bir iskelet
+kodudur (Faz 2 itibarıyla yalnızca `serve`). Tablodaki hata kodları (2–7) yalnızca **gerçek hatalarda** kullanılır; bir iskelet
 komut bu kodlardan hiçbiriyle çıkmaz. `serve` önce config'i doğrular: config ya da araç hatası
 varsa 2/3, yoksa 9.
 
@@ -253,6 +310,25 @@ tool toolchain host: ok (/usr/bin/gcc, version 13.3.0)
 sqlite 3.x: fts5=yes, trigram=yes
 config OK
 ```
+
+`platform init` adımları (ayrıntı: `src/tamga/platform/init.py`):
+
+1. Klasör özyinelemeli taranır; her dosya **içeriğine** bakan `can_parse` skorlarıyla tanınır
+   (uzantıya güvenilmez). Tanınamayan dosyalar raporlanır, kaynak sayılmaz.
+2. Düşük skorlu (< 0.8) tanıma ve belirsiz PDF türü/kimliği/revizyonu tek tek sorulur;
+   `--non-interactive`'de öneri **varsayım** olarak kaydedilir, raporlanır ve `platform.yaml`'ın
+   yorum başlığına yazılır. Tanıma yöntemi `sources[].recognition` / `recognition_score`'da durur.
+3. Aynı dokümanın birden çok revizyonu: revizyon sırasından (`0 < 1 < … < A < B`) en yeni önerilir,
+   kullanıcı onaylar; sonuç açık `supersedes` listesidir.
+4. Cihaz kimliği, `kind`, `access_model` dokümandan çıkarılmaz: seçenekten veya sorudan gelir,
+   `user_input` provenance'ıyla (`user_asserted`) kaydedilir. Yoksa (`--non-interactive`) çıkış 4,
+   hiçbir dosya yazılmaz. Var olan `platform.yaml`'daki değerler korunur.
+5. Header'dan gelen bloklar ve SPI komut kodları (`SPICMD_*`) cihaza `exact` olarak girer; header'ın
+   ad önekleri (`REG_<BLOK>_`) paketin `vendor_prefixes`'i olur.
+6. Dokümanlar indekslenir. SPI cihazı için `spi_mode` ve `max_clock_hz` doküman aramasıyla
+   **önerilir** (sayfa atfıyla, `cited`); yalnızca kullanıcı onaylarsa yazılır. Etkileşimsiz modda
+   öneri raporlanır, alan boş kalır. Hiçbir değer ezberden doldurulmaz.
+7. `.index/coverage.json` ve `.index/init_report.json` yazılır.
 
 `check-config` sırası: YAML → `ProjectConfig` doğrulaması → yolların varlığı → paketlerin
 yüklenmesi, cihaz/board seçimi ve `core_api_version` uyumu → toolchain ve etkin analizörlerin
@@ -305,7 +381,8 @@ sources:
 
 Şema şunları reddeder: kendi revizyonunu listeleme, `doc_id`/`revision` olmadan `supersedes`,
 aynı revizyonun iki kez geçmesi, döngü ve birden çok revizyonu olup en yenisi belirsiz kalan
-doküman. En yeni revizyonun arama filtresinde çözülmesi Faz 2'de yapılacak (planlanan).
+doküman. Arama filtresinde çözümü mevcut (`tamga.search.revisions`): revizyon filtresi yoksa
+yerini yeni revizyona bırakmış revizyonlar gizlenir.
 
 `tamga.yaml` bölümleri: `profile`, `package_paths`, `packages`, `toolchains` (toolchain başına
 `version_policy: warn | block`, varsayılan `warn`), `build`
@@ -351,12 +428,43 @@ verilen çağrı kimliğini taşır.
 
 | Sözleşme | Görev | Durum |
 |---|---|---|
-| `RegisterSourceParser` | `can_parse(path) -> skor`, `parse(path, context) -> RegisterParseResult` (register'lar + tanınamayan içerik raporu) | sözleşme mevcut; parser'lar planlanan |
-| `DocumentParser` | `can_parse(path) -> skor`, `parse(path, identifiers, context) -> DocumentParseResult` (chunk'lar + sayfa eşleme raporu) | sözleşme mevcut; parser planlanan (Faz 2) |
-| `PdfBackend` | sayfa metni, metadata, outline, PDF sayfa etiketleri | sözleşme mevcut; backend planlanan (Faz 2) |
-| `RegisterDatabase` | birden çok kaynağı birleştirir; farklılıkta `RegisterConflict` üretir, sessizce seçmez | sözleşme mevcut; implementasyon planlanan |
-| `DocumentIndex` | Core/araç/ajanın gördüğü tek arama arayüzü | sözleşme + `FederatedDocumentIndex` mevcut |
-| `SearchProvider` | `provider_id`, `capabilities()`, idempotent `upsert`, `delete_document`, `delete_by_source_hash`, `search`, `health` | sözleşme mevcut; FTS5 planlanan (Faz 2) |
+| `RegisterSourceParser` | `can_parse(path) -> skor`, `parse(path, context) -> RegisterParseResult` (register'lar + tanınamayan içerik raporu) | mevcut: `c_header.adi_bitp_bitm`, `c_header.cmsis`, `svd`, `register_json` |
+| `DocumentParser` | `can_parse(path) -> skor`, `parse(path, identifiers, context) -> DocumentParseResult` (chunk'lar + sayfa eşleme raporu) | mevcut: `pdf` |
+| `PdfBackend` | sayfa metni, metadata, outline, PDF sayfa etiketleri | mevcut: `pypdfium2` (birincil), `pypdf` |
+| `RegisterDatabase` | birden çok kaynağı birleştirir; farklılıkta `RegisterConflict` üretir, sessizce seçmez | mevcut: `MergedRegisterDatabase` |
+| `DocumentIndex` | Core/araç/ajanın gördüğü tek arama arayüzü | `FederatedDocumentIndex` mevcut |
+| `SearchProvider` | `provider_id`, `capabilities()`, idempotent `upsert`, `delete_document`, `delete_by_source_hash`, `search`, `health` | mevcut: `Fts5SearchProvider` |
+| `HintingRegisterParser` / `SourceHints` (sources katmanı, core değil) | aynı ayrıştırmadan register dışı bilgiler: vendor önekleri, bloklar, bus komut kodları, kaynakça tanımlı alias'lar (hepsi provenance'lı) | mevcut |
+
+**Kaynak parser'ları** (`tamga.sources.registers`):
+
+| Parser | Tanıdığı desenler | Provenance |
+|---|---|---|
+| `c_header.adi_bitp_bitm` | banner = blok; `REG_<BLOK>_<REG>` adres; `REG_<BLOK>_<REG>_RESET`/`RSTVAL_` reset; `BITP_`/`BITM_` (ve `_ADI_MSK_3(...)`) alan; `ENUM_` + yorumdaki `ALAN:` sayısal değer; `SPICMD_` komut kodu. Desenler gerçek ad5940lib header'ı incelenerek belirlendi (TODO(verify): tek vendor header'ına dayanıyor). Register genişliği header'da yok → boş, kapsama raporunda listelenir | `dosya:satır`; alan BITP+BITM(+ENUM) satırlarından `derived` |
+| `c_header.cmsis` | `typedef struct {...} X_TypeDef` (üye sırası + tip boyu → offset, dizi, `RESERVED`), `X_BASE` ifadeleri, `((X_TypeDef *) X_BASE)` örnekleri, `_Pos`/`_Msk` | üye satırı; adres taban+offset'ten `derived` |
+| `svd` | cmsis-svd 0.6: derivedFrom çözülmüş, dim açılmış (her öğe için `X[i]` = `Xi` alias'ı), cluster, access, modifiedWriteValues, readAction | SVD yolu `çevrebirim/register[/alan]` |
+| `register_json` | `RegisterJsonDocument` şeması (datasheet atfı zorunlu) | `dosya:satır` + doc_id/revizyon/bölüm/tablo |
+
+Hiçbiri tam C/XML anlamlandırıcısı değildir; tanınamayan her yapı `UnrecognizedContent` olarak
+satırıyla raporlanır (`platform check` → `.index/coverage.json`). SPI/I2C cihazlarında header'dan
+gelen `absolute` adresler `device_register` olarak etiketlenir (ADI lehçesi MCU'larda da kullanılır).
+
+**FTS5 sağlayıcısı** (`tamga.search.fts5`): paket başına `.index/search.sqlite`; tablolar: `chunks`
+(meta + metin), `chunk_text` (FTS5 unicode61, BM25), `idents` (orijinal yazım, normalize anahtar,
+önek atılmış anahtar, yer tutucu bayrağı, geçiş sayısı, *tanım* bayrağı; alt çizgi bölünmez) ve
+`ident_tri` (trigram; SQLite desteklemiyorsa kısmi katman kapanır ve `CAPABILITY_MISSING` uyarısı
+verilir). Sorgu akışı: identifier adayları önce exact → normalized → partial katmanlarında aranır
+(her aday Core'un `match_identifier`'ı ile sınıflanır), kalan kelimeler BM25 ile; kullanıcı sorgusu
+FTS5 sözdizimine geçmez (kelimeler tek tek tırnaklanır). Alt çizgi/nokta içeren veya harf+rakam
+karışık "güçlü" identifier'lar **yalnızca** identifier katmanlarında aranır (olmayan bir ad için
+BM25 yakın-tutarsızlığı dönmez). Sağlayıcı kuralı: sorgunun yalnızca vendor önekine düşen ters
+kısmi eşleşme (`REG_BLK_X` ↔ `BLK`) sayılmaz. Tanım önceliği sağlayıcıda değil füzyonda uygulanır
+(`ranking_notes=[definition_priority]`, `heuristic`). Revizyon filtresi yoksa `supersedes` ile
+yerini yeni revizyona bırakmış revizyonlar gizlenir; bağı olmayan birden çok revizyon varsa hepsi
+döner ve zarfa `SOURCE_CONFLICT` uyarısı eklenir. Birden çok paket aranırken paket başına bir
+sağlayıcı (`fts5:<paket>`) çalışır, sonuçlar RRF ile birleşir. Sonuç yoksa ve sorgu identifier
+içeriyorsa "en yakın adaylar" (önce Core'un kısmi eşleşmeleri, sonra benzer yazımlar) **sonuç
+olarak değil**, öneri olarak döner.
 
 Parser'lar `tamga.register_parsers` / `tamga.document_parsers` entry point gruplarından veya
 modül düzeyinde `TAMGA_PLUGINS` listesi içeren bir dizinin taranmasıyla, **ayrı** kayıt
@@ -539,12 +647,15 @@ yazıldığını ve her Python dosyasında modül docstring'i olduğunu denetler
 
 Hedef akış (Faz 2'den itibaren; Faz 1'de yalnızca şema ve iskelet vardır):
 
-1. `platforms/<yeni_paket>/` altına cihazın tüm dokümanlarını koyun: SVD → `svd/`, vendor C
-   header'ları → `headers/`, datasheet / reference manual / errata / app note → `docs/`.
-2. `tamga platform init platforms/<yeni_paket>` çalıştırın. Init dosyaları tanır (uzantı, içerik
-   imzası, parser skoru, PDF metadata), `platform.yaml`'ı üretir; kaynakta bulamadığı zorunlu
-   bilgileri sorar (`--non-interactive` ile sormaz, tanınamayan zorunlu bilgi varsa 4 ile çıkar). Kullanıcı yanıtları
-   `user_input` provenance'ıyla kaydedilir.
+1. `platforms/<yeni_paket>/` altına cihazın tüm dokümanlarını koyun (alt klasör adları serbesttir;
+   alışkanlık: SVD → `svd/`, vendor C header'ları → `headers/`, PDF'ler → `docs/`). Vendor
+   dosyalarını repoya koymak istemiyorsanız `.gitignore`'a ekleyin; init onları `in_repo: false`
+   işaretler, manifest yol + sha256 tutar.
+2. `tamga platform init platforms/<yeni_paket>` çalıştırın (etkileşimsiz:
+   `--non-interactive --device <ID> --kind <...> --access-model <...>`). Init dosyaları içerik ve
+   parser skoruyla tanır, `platform.yaml`'ı üretir; kaynakta bulamadığı zorunlu bilgileri sorar
+   (`--non-interactive` ile sormaz, tanınamayan zorunlu bilgi varsa 4 ile çıkar). Kullanıcı
+   yanıtları `user_input` provenance'ıyla kaydedilir.
 3. `tamga platform check` ile conformance'ı, `tamga platform reindex` ile indeksi doğrulayın.
 4. Projenin `tamga.yaml`'ına paketi ve cihazı ekleyin, `tamga check-config` çalıştırın.
 
@@ -556,7 +667,7 @@ Core değişmez. Kod yalnızca **yeni bir dosya biçimi** için yazılır: yeni 
 | Faz | Kapsam | Durum |
 |---|---|---|
 | 1 | Foundation ve sözleşmeler; `check-config` | **mevcut** |
-| 2 | `platform init`, doküman indeksleme, FTS5 arama; ilk paket (SPI harici entegre) | planlanan |
+| 2 | `platform init`, doküman indeksleme, FTS5 arama; ilk paket (SPI harici entegre) | **mevcut** |
 | 3 | Register, doküman, derleme araçları + ince MCP sunucusu; uçtan uca demo | planlanan |
 | 4 | Hook'lar, skill'ler, kaynak denetimi | planlanan |
 | 5 | Genişletilebilirlik kabul testi: MCU paketi | planlanan |
@@ -570,6 +681,12 @@ Fazı henüz belirlenmemiş planlananlar:
 - **Bellek eşlemeli harici entegreler** (paralel/FMC bus üzerinden erişilen `peripheral_ic` +
   `memory_mapped`): şimdilik doğrulayıcı tarafından "henüz desteklenmiyor, planlanan" mesajıyla
   reddedilir.
+
+Faz 2'de **mevcut** olanlar: `platform init/check/reindex/list`, `search`; ADI ve CMSIS header,
+SVD, register_json ve PDF parser'ları; pypdfium2/pypdf backend'leri; FTS5 sağlayıcısı;
+`MergedRegisterDatabase`; kapsama raporu; paket keşfi; conformance ve arama kalite testleri;
+`platforms/ad5941/` paketi (gerçek ADI header'ından: 10 blok, 203 register, 668 alan, 4 SPI komut
+kodu `exact`; register genişlikleri ve SPI modu/saat hızı kaynakta olmadığı için boş ve raporlu).
 
 Faz 1'de **mevcut** olanlar: tüm Pydantic modelleri ve Protocol'ler; `config_loader` ve
 `tamga check-config`; `platform list`; identifier normalizasyonu; arama sonuç birleştirme
@@ -608,6 +725,25 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
     varlığına bakar; register/doküman kayıt defterleri ayrıca `source_kinds`'ın yapısal / PDF
     olduğunu doğrular, böylece iki taraf kayıtta da karışmaz.
 
+13. **pypdfium2 `==5.14.0`'a sabit.** `get_page_label()` bu sürümde var; `get_toc()` dönüş tipi
+    sürümler arasında değiştiği için sürüm sabittir. pypdf yedek backend'dir ve aynı testlerden geçer.
+14. **Register dışı kaynak bilgileri (`SourceHints`) sources katmanında.** `RegisterParseResult`
+    yalnızca register taşıdığı için önek/blok/komut kodu/alias bilgisi `HintingRegisterParser`
+    protokolüyle aynı ayrıştırmadan alınır; Core değişmedi (bkz. §15 öneri 2).
+15. **register_json provenance'ı `dosya:satır` + datasheet kimliği.** Sayfa konumlayıcısı PDF dışı
+    provenance'ta geçersiz olduğu için atfedilen sayfa, provenance'ın gösterdiği JSON satırında durur;
+    güven `exact` kalır.
+16. **Datasheet'ten önerilen bus değerleri onaysız yazılmaz.** Etkileşimsiz modda öneri (sayfa
+    atfıyla) rapora ve `platform.yaml` yorumuna girer, alan boş kalır.
+17. **Güçlü identifier'lar tam metne gitmez.** Olmayan bir register adı BM25 ile "benzer" sonuç
+    üretmesin diye; büyük harfli tek kelimeler (`ADC`) hem identifier hem metin olarak aranır.
+18. **Paket başına bir FTS5 veritabanı ve sağlayıcı.** İndeks paketle birlikte `.index/`'te durur;
+    çok paketli aramada sağlayıcılar farklı id'lerle (`fts5:<paket>`) RRF ile birleşir.
+19. **`in_repo` git'e sorulur.** `git check-ignore` dosyayı yok sayıyorsa `in_repo: false`; böyle bir
+    dosyanın yokluğu `platform check`'te uyarıdır, `in_repo: true` dosyanın yokluğu hatadır.
+20. **Belirsiz revizyon uyarısının kodu `SOURCE_CONFLICT`.** "İki kaynak hangisinin geçerli olduğunu
+    belirlemiyor; kullanıcıya ikisini de göster" anlamı en yakın mevcut koddur.
+
 ## 15. Açık sorular
 
 ### Karara bağlananlar
@@ -615,7 +751,7 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | Soru | Karar | Uygulama |
 |---|---|---|
 | Bellek eşlemeli harici entegreler (`peripheral_ic` + `memory_mapped`) desteklenmeli mi? | Şimdilik hayır; planlanan | Doğrulayıcı "not supported yet (planned)" mesajıyla reddeder; §13'te planlananlar listesinde |
-| "En yeni revizyon" nasıl belirlenir? | `platform.yaml`'da açık `supersedes` alanıyla | `SourceEntry.supersedes` + şema doğrulaması mevcut; arama filtresinde çözümleme Faz 2 |
+| "En yeni revizyon" nasıl belirlenir? | `platform.yaml`'da açık `supersedes` alanıyla | `SourceEntry.supersedes` + şema doğrulaması + arama filtresinde çözüm (`RevisionIndex`) mevcut; init revizyon sırasından öneri yapar, kullanıcı onaylar |
 | Tamga skill uzantıları nerede durur? | Standart `metadata` haritasının altında, `tamga-` önekli, yalnızca string değerli | `SkillFrontmatter` + `TamgaSkillMetadata`; üst düzey uzantı anahtarları reddedilir |
 | Liste değerleri hangi biçimde yazılır? | `ad (argüman)`, virgülle ayrılmış (onaylandı) | Dilbilgisi §10'da; hatalar anahtar adı + sütun + sorunla raporlanır |
 | `partial_identifier` ters yönde de kısmi sayılmalı mı? | Evet, yalnızca token sınırlarında: aday, sorgunun ardışık token dizisine birebir eşitse | `MatchKind.PARTIAL_REVERSE`; katman içinde `partial_forward`'ın altında; `CR`/`SR` gibi kısa adların gürültü üretmediği testli (kural 6) |
@@ -624,12 +760,34 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | Toolchain sürüm uyuşmazlığı engelleyici mi? | `compile_check` yine derler, `partial` + uyarı, gerçek sürüm provenance'ta; toolchain başına `version_policy: warn \| block` (varsayılan `warn`) | Şema alanı mevcut; `check-config` politikaya uyar; `block` engellemesi Faz 4 `before_compile` kritik hook'u |
 | `ECAP[1]`, `ECAP1` ile eşdeğer mi? | Otomatik değil; yalnızca kaynak açıkça tanımlıyorsa (ör. SVD dim/dimIndex) alias olarak, provenance'ıyla | `IdentifierAlias` + `AliasTable`; aksi halde en fazla `partial` / `index_unverified` + "index mapping not verified" uyarısı (kural 7–8) |
 
-### Açık kalanlar
+### Açık kalanlar: onay bekleyen sözleşme değişikliği önerileri
 
-Şu anda açık soru yoktur.
+Faz 2'de `core/` altında **hiçbir dosya değiştirilmedi**; aşağıdakiler geçici çözümlerle
+karşılandı ve onay beklemektedir:
+
+| # | Öneri | Gerekçe | Şu anki geçici çözüm |
+|---|---|---|---|
+| 1 | `ParseContext`'e `source_kind: SourceKind \| None` | `DocumentChunk.doc_kind` zorunlu ama parser manifestteki türü bilmiyor | parser türü PDF'ten kendisi tanır; paket kurucu `model_copy` ile manifestteki türü yazar |
+| 2 | `RegisterParseResult`'a `hints` (önek, blok, komut kodu, alias) | header/SVD register dışı bilgi de taşır | sources katmanında `HintingRegisterParser` + `SourceHints` |
+| 3 | `SourceEntry`'ye `supersedes_provenance: Provenance \| None` | "en yeni" kararı kullanıcı onayıdır, `user_input` provenance'ı saklanmalı | karar `.index/init_report.json`'da ve varsayımsa `platform.yaml` yorumunda |
+| 4 | `DeviceDefinition.name`'i `Sourced[str] \| None` yapmak | kullanıcı verdiği her değer `user_input` provenance'lı olmalı | ad düz metin; soru/yanıt init raporunda |
+| 5 | `SourceKind.PDF_USER_GUIDE` | spesifikasyon *user guide* türünü sayıyor | `pdf_other` + init uyarısı |
+| 6 | `probe_fts5`'i `core.config_loader`'dan `tamga.search`'e taşımak (config_loader enjekte edilebilir prob alır) | "core'da FTS5'e özgü satır olmasın" kabul ölçütü; Faz 1'den kalan prob, `SearchProviderKind.FTS5` ve iki docstring cümlesi core'da | Faz 2 core'a yeni FTS5 kodu eklemedi; `test_core_has_no_new_fts5_specific_code` mevcut durumu sabitler |
+| 7 | `CoverageEntry.block`'u `str \| None` yapmak | yalnızca dokümanın tanımladığı (`cited_only`) adın bloğu bilinmez | `block=""` |
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
 
-- pypdfium2: `PdfDocument.get_metadata_dict()` ve `PdfDocument.get_toc()` adları/davranışı.
-- pypdfium2: PDF sayfa etiketlerinin (`/PageLabels`) yüksek seviye API'de sunulup sunulmadığı.
-- pypdf: `PdfReader.page_labels` özelliğinin varlığı ve dönüş biçimi.
+Kapananlar (`tests/test_pdf_backends.py` gerçek PDF'le doğrular):
+
+- pypdfium2 5.14.0: `get_metadata_dict(skip_empty=...)` → `{"Title": ...}`; `get_toc()` →
+  `PdfBookmark` üreteci (`level`, `get_title()`, `get_dest().get_index()` sıfır tabanlı).
+- pypdfium2 5.14.0: `get_page_label(index)` `/PageLabels` etiketini, tanımsızsa boş dizgi döner.
+- pypdf 6.x: `PdfReader.page_labels` her sayfa için dizgi döner; katalogda `/PageLabels` yoksa
+  ondalık etiket *uydurur*, bu yüzden backend kataloğu kontrol edip `None` döner.
+
+Açık:
+
+- ADI header desenleri tek bir vendor header'ından (ad5940lib 0.2.1) çıkarıldı
+  (`src/tamga/sources/registers/adi_header.py`); başka ADI header'larıyla doğrulanmalı.
+- Gerçek AD5941 datasheet'i bu ortamda indirilemedi (analog.com erişimi engelli); datasheet'li
+  entegrasyon testi `TAMGA_AD5941_HEADER` ve `TAMGA_AD5941_DATASHEET` verilince çalışır.

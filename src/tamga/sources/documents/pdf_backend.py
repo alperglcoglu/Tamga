@@ -3,18 +3,19 @@
 Layer: sources/documents. A backend exposes exactly four capabilities: per-page text,
 document metadata, the outline (bookmarks) and PDF page labels (printed page numbers).
 
-Backend comparison (choice for Phase 2: **pypdfium2 primary, pypdf for page labels**):
+Backend comparison (choice: **pypdfium2 primary, pypdf as fallback backend**):
 
-| Capability | pypdfium2 (Apache-2.0 / BSD-3) | pypdf (BSD-3) | PyMuPDF (AGPL-3.0, alternative only) |
+| Capability | pypdfium2 5.14.0 (Apache-2.0 / BSD-3) | pypdf 6.x (BSD-3) | PyMuPDF (AGPL-3.0, alternative only) |
 |---|---|---|---|
 | Per-page text | Yes, PDFium text engine; good layout fidelity and speed | Yes, pure Python; weaker on complex layouts/tables | Yes, very good |
-| Metadata | Yes (``PdfDocument.get_metadata_dict``) TODO(verify) | Yes (``PdfReader.metadata``) | Yes |
-| Outline | Yes (``PdfDocument.get_toc``) TODO(verify) | Yes (``PdfReader.outline``) | Yes |
-| Page labels | Uncertain whether exposed in the high-level API TODO(verify) | Yes (``PdfReader.page_labels``) TODO(verify) | Yes |
+| Metadata | Yes: ``PdfDocument.get_metadata_dict(skip_empty=...)`` (verified) | Yes: ``PdfReader.metadata`` (verified) | Yes |
+| Outline | Yes: ``PdfDocument.get_toc()`` yields ``PdfBookmark`` (``level``, ``get_title()``, ``get_dest().get_index()``) (verified) | Yes: nested ``PdfReader.outline`` + ``get_destination_page_number`` (verified) | Yes |
+| Page labels | Yes: ``PdfDocument.get_page_label(index)``, empty string when undefined (verified) | Yes: ``PdfReader.page_labels`` (verified; synthesizes decimals without ``/PageLabels``, so the backend checks the catalog) | Yes |
 
-Rationale: both permissive libraries are commercially safe; pypdfium2 gives the best text
-quality, pypdf reliably reads ``/PageLabels``. A composite backend may combine them.
-PyMuPDF stays an optional backend because of its AGPL license.
+The phase-1 TODO(verify) items are closed by ``tests/test_pdf_backends.py``, which checks both
+backends against a generated PDF with roman/decimal page labels, a nested outline and metadata.
+pypdfium2 is pinned (``==5.14.0``) because ``get_toc()``'s return type and the label API changed
+between releases. PyMuPDF stays an optional backend because of its AGPL license.
 """
 
 from __future__ import annotations

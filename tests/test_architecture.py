@@ -17,6 +17,7 @@ FORBIDDEN_FROM_CORE = (
     "tamga.hooks",
     "tamga.skills",
     "tamga.cli",
+    "tamga.platform",
     "platforms",
 )
 PRODUCT_LITERALS = {"Tamga", "tamga", "tamga.yaml"}
@@ -41,6 +42,17 @@ def test_core_does_not_import_concrete_layers() -> None:
         if any(name == f or name.startswith(f + ".") for f in FORBIDDEN_FROM_CORE)
     ]
     assert offenders == []
+
+
+def test_core_has_no_new_fts5_specific_code() -> None:
+    """FTS5 appears in Core only where phase 1 put it (config enum, check-config probe, docstrings)."""
+    allowed = {"config.py", "config_loader.py", "search.py", "exit_codes.py"}
+    offenders = [
+        p.name for p in CORE.rglob("*.py") if "FTS5" in p.read_text(encoding="utf-8").upper() and p.name not in allowed
+    ]
+    assert offenders == []
+    search_py = (CORE / "search.py").read_text(encoding="utf-8").upper()
+    assert search_py.count("FTS5") == 2  # two docstring pointers (module, provider_id example), no code
 
 
 def test_core_mentions_no_concrete_device() -> None:
