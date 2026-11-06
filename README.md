@@ -249,7 +249,8 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── test_search_quality.py          13 arama kalite senaryosu, altın set (recall@5, MRR), isteğe bağlı gerçek AD5941.
     ├── test_platform_init.py           init: tanıma, sorular, varsayımlar, user_input provenance, cited öneriler.
     ├── test_conformance.py             Tüm paketlere parametrik conformance + 3 kasıtlı bozuk paket.
-    └── test_cli_platform.py            init/check/reindex/list/search uçtan uca (CliRunner).
+    ├── test_cli_platform.py            init/check/reindex/list/search uçtan uca (CliRunner).
+    └── test_device_applicability.py    Çok cihazlı dokümanda cihaza özgü içerik: tespit, check ve arama notları.
 ```
 
 ## 5. Kurulum ve çalıştırma
@@ -459,6 +460,16 @@ Hiçbiri tam C/XML anlamlandırıcısı değildir; tanınamayan her yapı `Unrec
 satırıyla raporlanır (`platform check` → `.index/coverage.json`). SPI/I2C cihazlarında header'dan
 gelen `absolute` adresler `device_register` olarak etiketlenir (ADI lehçesi MCU'larda da kullanılır).
 
+**Cihaza özgü içerik** (`tamga.sources.documents.applicability`, `tamga.platform.device_notes`):
+`doc_id` birden çok cihaz adlandırıyorsa (`AD5940/AD5941`), parçalardaki kısıtlayıcı ifadeler
+bulunur: açık (`X (AD5940 only)`, `available on AD5940 only`) ve sezgisel (tek bir cihazı özne
+alan cümle: `The AD5941 has three GPIO pins`). Paketin cihazı dışındaki cihaz için olanlar
+aramada her sonucun altında `warning: DEVICE_SPECIFIC`, `platform check`'te uyarı ve
+`coverage.json` → `device_specific` olarak (parçanın tanımladığı register'larla) görünür. Gerçek
+datasheet'te 10 ifade bulunur; `ADCCON` (`AIN6`, s. 62–63) ve `CLKCON0` (`GPIO5`, s. 132)
+AD5940'a özgü değerler içerdikleri için işaretlenir. Pin tablosundaki cihaz sütunları (s. 19–21)
+henüz okunmaz.
+
 **FTS5 sağlayıcısı** (`tamga.search.fts5`): paket başına `.index/search.sqlite`; tablolar: `chunks`
 (meta + metin), `chunk_text` (FTS5 unicode61, BM25), `idents` (orijinal yazım, normalize anahtar,
 önek atılmış anahtar, yer tutucu bayrağı, geçiş sayısı, *tanım* bayrağı; alt çizgi bölünmez) ve
@@ -648,6 +659,14 @@ uv run mypy --strict .
 uv run pytest
 ```
 
+Arama kalite eşikleri (sonuçlar görülmeden belirlendi, iki set için aynı): recall@5 ≥ 0.9,
+MRR ≥ 0.8. Sentetik altın set (12 sorgu): recall@5 = 1.000, MRR = 1.000. Gerçek AD5941 datasheet'i
+(isteğe bağlı, `TAMGA_AD5941_HEADER`/`TAMGA_AD5941_DATASHEET` ile): doğru cevaplar aramadan bağımsız
+çıkarılır (register → `Name: X` satırının sayfası; alt bölüm başlığı → yer iminin sayfası).
+Register seti 144 sorgu: recall@5 = 1.000, MRR = 0.993; bölüm seti 231 sorgu: recall@5 = 0.944,
+MRR = 0.863. Bilinen zayıflık: doğal dil sorgusundaki büyük harfli kelimeler (`FIFO`) identifier
+katmanında eşleşip BM25 sonuçlarının önüne geçer; bölüm setindeki 13 kaçırmanın çoğu bundandır.
+
 Testler gerçek harici araç çalıştırmaz: `check_config` `which`/`run`/arama sağlayıcılarını enjekte
 edilebilir alır. Testlerdeki tüm adres, sayfa, satır ve kodlar **açıkça sahtedir** (`FAKE-IC`,
 `fake_ic.h`). Mimari testleri import yönünü, ürün adlarının yalnızca `constants.py`'de
@@ -790,9 +809,12 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 Core'da FTS5 artık yalnızca yapılandırılabilir sağlayıcı kimliği olarak geçer
 (`SearchProviderKind.FTS5 = "fts5"` ve varsayılanı); motor mantığı, `sqlite3` importu yoktur.
 
-### Açık kalanlar
+### Açık kalanlar: onay bekleyen öneriler
 
-Şu anda açık soru yoktur.
+| # | Öneri | Gerekçe | Şu anki geçici çözüm |
+|---|---|---|---|
+| 8 | `ErrorCode.DEVICE_SPECIFIC` (+ `SearchResult.device_notes`) | Birden çok cihazı kapsayan dokümanda başka cihaza özgü içerik (`AIN6 (AD5940 only)`) zarf uyarısı olarak taşınmalı; mevcut kodların hiçbiri bunu anlatmıyor | Notlar uygulama katmanında: `SearchOutcome.device_notes`, CLI `warning: DEVICE_SPECIFIC` satırı, JSON `device_notes`; `platform check` uyarısı ve `coverage.json` `device_specific` |
+| 9 | `SourceEntry.path`'in her işletim sisteminde `/` ile serileşmesi ve okunurken `\` kabulü | Windows'ta yazılan `platform.yaml` Linux'ta bulunamıyordu | `manifest_io.portable_paths` yazarken düzeltir; repodaki manifestler testle denetlenir |
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
 
