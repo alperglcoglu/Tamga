@@ -1,0 +1,502 @@
+# Tamga
+
+> **Tamga — every register value, stamped with its source.**
+
+*Tamga*, Türk boylarının kökenini ve aidiyetini gösteren mühürdür. Bir hayvanın, bir eşyanın,
+bir kayanın üzerine vurulan tamga, onun kime ait olduğunu ve nereden geldiğini söyler.
+Bu proje de aynı işi yapar: LLM ajanının verdiği her bilgiye — register adresine, bit
+pozisyonuna, bellek kullanımına — **kaynağının damgasını vurur**.
+
+---
+
+## İçindekiler
+
+1. [Amaç ve çözülen problem](#1-amaç-ve-çözülen-problem)
+2. [Mimari ve katmanlar](#2-mimari-ve-katmanlar)
+3. [Kullanılan teknolojiler](#3-kullanılan-teknolojiler)
+4. [Klasör yapısı](#4-klasör-yapısı)
+5. [Kurulum ve çalıştırma](#5-kurulum-ve-çalıştırma)
+6. [CLI komutları ve örnekler](#6-cli-komutları-ve-örnekler)
+7. [Device, platform paketi ve proje farkı](#7-device-platform-paketi-ve-proje-farkı)
+8. [Provenance ve sonuç zarfı](#8-provenance-ve-sonuç-zarfı)
+9. [RegisterSourceParser, DocumentParser, RegisterDatabase, DocumentIndex ve SearchProvider](#9-registersourceparser-documentparser-registerdatabase-documentindex-ve-searchprovider)
+10. [Tool, Hook ve Skill sözleşmeleri](#10-tool-hook-ve-skill-sözleşmeleri)
+11. [Test ve doğrulama](#11-test-ve-doğrulama)
+12. [Yeni cihaz/MCU ekleme süreci](#12-yeni-cihazmcu-ekleme-süreci)
+13. [Faz durumu: mevcut ve planlanan](#13-faz-durumu-mevcut-ve-planlanan)
+14. [Kararlar ve gerekçeler](#14-kararlar-ve-gerekçeler)
+15. [Açık sorular](#15-açık-sorular)
+16. [Doğrulanması gereken dış API noktaları (TODO(verify))](#16-doğrulanması-gereken-dış-api-noktaları-todoverify)
+
+---
+
+## 1. Amaç ve çözülen problem
+
+Gömülü yazılımda bir LLM ajanı register adreslerini, bit pozisyonlarını, SPI komut
+kodlarını ve bellek sınırlarını çoğu zaman **ezberden** üretir; bu değerler sessizce yanlış
+olabilir. Tamga, ajana **deterministik araçlar** sağlar:
+
+- Doğrulanabilir her bilgi (register adresi, alan, reset değeri, bellek kullanımı) bir
+  araçtan gelir ve **zorunlu bir `provenance`** taşır
+  (ör. `[fake_ic.h:1234]`, `[FAKE-IC datasheet Rev. Z, s. 56–58, Tablo 30]`).
+- Güven seviyesi açıktır: yapısal kaynak → `exact`, PDF'ten alıntı → `cited`, kullanıcı beyanı
+  → `user_asserted`, sezgisel analiz → `heuristic`, hesap tahmini → `estimate`.
+- Ajanın ürettiği C kodu gerçek derleyicilerle (host gcc, arm-none-eabi-gcc, tiarmclang)
+  doğrulanır.
+- **Platform eklemek kod yazmak değildir:** mühendis dokümanları bir klasöre atar,
+  `tamga platform init` paketi kurar; Core değişmez.
+
+İlk gerçek kullanım: SPI üzerinden erişilen harici bir analog front-end entegresi için platform
+bağımsız C sürücüsü. Sistem aynı sözleşmelerle bellek eşlemeli MCU'ları da destekler.
+
+> **Bu depo şu an Faz 1'dedir.** Faz 1 yalnızca sözleşmeleri (arayüzler, modeller) ve tek tam
+> implementasyon olarak config yükleyiciyi (`tamga check-config`) içerir. Aşağıda her özellik
+> **mevcut** veya **planlanan** olarak işaretlidir; bkz. [§13](#13-faz-durumu-mevcut-ve-planlanan).
+
+## 2. Mimari ve katmanlar
+
+```
+                ┌────────────────────────────────────────────┐
+  Ajan / IDE ──▶│ tools (FastMCP, stdio)   cli (Typer)        │  uygulama katmanı
+                └───────────────┬────────────────────────────┘
+                                │ yalnızca core sözleşmeleri
+                ┌───────────────▼────────────────────────────┐
+                │ core: modeller, Protocol'ler, config_loader,│  sözleşme katmanı
+                │ fusion, normalizasyon, registry, log        │
+                └──────▲─────────────────────▲───────────────┘
+        kayıt mekanizması (entry point / dizin taraması)
+                ┌──────┴───────────┐   ┌─────┴──────────────┐
+                │ sources/registers │   │ sources/documents   │  somut implementasyonlar
+                │ sources/documents │   │ search (FTS5, ...)  │  (core bunları import etmez)
+                └───────────────────┘   └────────────────────┘
+```
+
+### Veri akışı
+
+Teknik dosya anlamlandırma ile arama **ayrı mekanizmalardır**:
+
+```
+Register tarafı:
+  header / SVD / register_json / vendor_xml
+    -> RegisterSourceParser (format başına)
+    -> RegisterDefinition'lar
+    -> RegisterDatabase
+
+Doküman tarafı:
+  PDF (datasheet, reference manual, errata, app note)
+    -> DocumentParser (format başına, PdfBackend üzerinden)
+    -> DocumentChunk'lar
+    -> DocumentIndex
+         +-- FTS5 SearchProvider (Faz 2)
+         +-- (ileride) Embedding SearchProvider
+
+İki taraf arasındaki TEK bağ:
+  RegisterDatabase.identifier_vocabulary()  ──(salt-okunur)──▶  DocumentParser.parse(..., identifiers, ...)
+```
+
+Ters yönde bağımlılık yoktur: `SearchProvider` register verisi üretmez, `RegisterSourceParser`
+arama yapmaz. PDF tablolarından otomatik register veritabanı çıkarılmaz; PDF yalnızca aranır
+ve alıntılanır.
+
+### İmport yönü
+
+`tamga.core` hiçbir platform paketinden, `tamga.sources`, `tamga.search`, `tamga.tools`,
+`tamga.hooks`, `tamga.skills` veya `tamga.cli`'dan import yapmaz (test:
+`tests/test_architecture.py`). Somut implementasyonlar `tamga.core.registry` ile bulunur.
+Core hiçbir somut cihaz adına referans vermez.
+
+## 3. Kullanılan teknolojiler
+
+| Teknoloji | Kullanım amacı | Durum |
+|---|---|---|
+| Python 3.11+ | Ana dil | mevcut |
+| uv | Bağımlılık ve sanal ortam yönetimi | mevcut |
+| Pydantic v2 | Tüm sözleşme modelleri, doğrulama | mevcut |
+| Typer | İç içe alt komutlu CLI | mevcut |
+| PyYAML | `tamga.yaml` ve `platform.yaml` okuma | mevcut |
+| packaging | Sürüm aralıkları (`core_api_version`, toolchain sürümü) | mevcut |
+| MCP Python SDK (`mcp<2`, FastMCP) | MCP sunucusu; ilk transport stdio | imzalar mevcut, gövdeler planlanan (Faz 3) |
+| SQLite FTS5 (`sqlite3`) | Doküman araması | config'te yetenek testi mevcut; sağlayıcı planlanan (Faz 2) |
+| pypdfium2 / pypdf | PDF metni, metadata, outline, sayfa etiketleri (`PdfBackend` arkasında) | arayüz mevcut; backend planlanan (Faz 2) |
+| cmsis-svd | SVD ayrıştırma | planlanan (Faz 5) |
+| pyelftools | ELF bellek profili | planlanan (Faz 6) |
+| gcc, arm-none-eabi-gcc, tiarmclang | Derleme doğrulaması (subprocess) | config'te varlık/sürüm kontrolü mevcut; `compile_check` planlanan (Faz 3) |
+| cppcheck, clang-tidy | Statik analiz (kural kontrolü bulguları) | config'te varlık kontrolü mevcut; araç planlanan |
+| ruff, mypy --strict, pytest | Kalite kapıları | mevcut |
+
+PyMuPDF (AGPL) yalnızca alternatif backend olarak not edilmiştir; ticari kullanım ihtimali
+nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
+`src/tamga/sources/documents/pdf_backend.py`).
+
+## 4. Klasör yapısı
+
+```
+.
+├── pyproject.toml                      Proje meta verisi, bağımlılıklar, ruff/mypy/pytest ayarları.
+├── tamga.yaml                          Örnek proje config'i (check-config ile 0 döner).
+├── README.md                           Bu belge.
+├── docs/
+│   └── tool_profiles.md                Araçların compact/standard/full profil davranış tablosu.
+├── platforms/
+│   └── example_ic/                     Örnek boş platform paketi iskeleti (tamamen sahte veri).
+│       ├── platform.yaml               Paket manifesti örneği (init tarafından üretilecek biçim).
+│       ├── docs/  headers/  svd/  skills/   Kaynak doküman, header, SVD ve pakete özgü skill klasörleri.
+│       └── .index/                     (üretilir, git'e girmez) Doküman indeksi ve kapsama raporu.
+├── src/tamga/
+│   ├── __init__.py                     Paket kökü; sürümü sabitler modülünden yayınlar.
+│   ├── constants.py                    Ürün adı, CLI adı, paket adı, config dosya adı ve sürümlerin tek kaynağı.
+│   ├── cli.py                          Typer CLI; check-config tam, diğer komutlar iskelet.
+│   ├── core/
+│   │   ├── __init__.py                 Core katmanı ve import kuralı açıklaması.
+│   │   ├── base.py                     Katı ve değişmez Pydantic temel modeli (TamgaModel).
+│   │   ├── enums.py                    Confidence, Profile, ResultStatus, SourceKind, MatchTier vb. ortak enum'lar.
+│   │   ├── provenance.py               Dört kökenli provenance birleşimi, Sourced[T] ve tek satır biçimi.
+│   │   ├── envelope.py                 Provenance'sız öğe kabul etmeyen sonuç zarfı.
+│   │   ├── errors.py                   Hata kodları, ajana yol gösteren hint'ler, ToolError.
+│   │   ├── exit_codes.py               CLI çıkış kodları enum'u.
+│   │   ├── structured_log.py           Çağrı kimliğiyle ilişkilenen yapılandırılmış JSON log.
+│   │   ├── device.py                   MCU ve harici entegre için ortak DeviceDefinition ve BoardDefinition.
+│   │   ├── platform_package.py         platform.yaml şeması, kaynak girdisi, kapsama raporu, sürüm aralığı.
+│   │   ├── registers.py                Register modeli, çatışma kaydı, RegisterDatabase Protocol'ü.
+│   │   ├── register_json.py            Elle yazılan register_json biçimi (datasheet referansı zorunlu).
+│   │   ├── documents.py                DocumentChunk (deterministik chunk_id) ve sayfa eşleme raporu.
+│   │   ├── identifiers.py              Identifier normalizasyonu ve eşleşme katmanı sınıflandırması.
+│   │   ├── search.py                   SearchProvider, ProviderHit, filtreler ve DocumentIndex sözleşmesi.
+│   │   ├── search_fusion.py            Sağlayıcıdan bağımsız birleştirme (katman + RRF) ve FederatedDocumentIndex.
+│   │   ├── parsers.py                  RegisterSourceParser ve DocumentParser Protocol'leri, ayrıştırma raporları.
+│   │   ├── registry.py                 Entry point ve dizin taramasıyla ayrı plugin kayıt defterleri.
+│   │   ├── tool_names.py               Dokuz MCP aracının adları.
+│   │   ├── hooks.py                    Hook event'leri, kararları, Protocol'ü ve birleştirme kuralı.
+│   │   ├── skills.py                   SKILL.md frontmatter şeması (Tamga uzantılarıyla).
+│   │   ├── config.py                   tamga.yaml'ın Pydantic modeli.
+│   │   └── config_loader.py            Config, paket, harici araç ve FTS5 denetimi (tek tam implementasyon).
+│   ├── sources/
+│   │   ├── __init__.py                 Kaynak katmanı açıklaması.
+│   │   ├── registers/__init__.py       Register parser'larının yeri (Faz 2+).
+│   │   └── documents/
+│   │       ├── __init__.py             Doküman parser'larının yeri (Faz 2).
+│   │       └── pdf_backend.py          PdfBackend sözleşmesi ve kütüphane karşılaştırması.
+│   ├── search/__init__.py              Arama sağlayıcılarının yeri (FTS5, Faz 2).
+│   ├── tools/
+│   │   ├── __init__.py                 Araç katmanı açıklaması.
+│   │   ├── models.py                   Dokuz aracın Pydantic giriş/çıkış modelleri.
+│   │   └── server.py                   FastMCP fonksiyon imzaları ve kayıt (gövdeler NotImplementedError).
+│   ├── hooks/__init__.py               Hook implementasyonlarının yeri (Faz 4).
+│   └── skills/__init__.py              Yerleşik skill'lerin ve Skill Manager'ın yeri (Faz 4/8).
+└── tests/
+    ├── __init__.py                     Test paketi işaretçisi.
+    ├── factories.py                    Açıkça sahte provenance, cihaz, manifest, config ve araç fabrikaları.
+    ├── test_config.py                  Config modeli ve yükleyici (alanlar, enum'lar, yollar, paketler, araçlar).
+    ├── test_fts5_probe.py              Gerçek FTS5 testi ve FTS5'siz/trigram'sız sahte SQLite.
+    ├── test_platform_manifest.py       platform.yaml şeması ve core_api_version uyumu.
+    ├── test_device.py                  Device uyumluluk kuralları; adres/veri genişliği; boş kalan değerler.
+    ├── test_provenance.py              Köken ayrımı, ayrı konum alanları, tek satır biçimleri.
+    ├── test_registers.py               Register modeli ve register_json datasheet zorunluluğu.
+    ├── test_documents.py               Deterministik chunk_id ve chunk provenance'ı.
+    ├── test_envelope.py                Zarf kuralları ve her hata kodunun hint'i.
+    ├── test_identifiers.py             Normalizasyon tablosundaki her kural.
+    ├── test_search_fusion.py           İki sahte sağlayıcıyla katman, RRF, tekilleştirme, partial.
+    ├── test_hooks.py                   En kısıtlayıcı kazanır, onay düşüşü, hata politikası.
+    ├── test_skills.py                  Skill frontmatter şeması.
+    ├── test_registry.py                Plugin keşfi ve kayıt defteri ayrımı.
+    ├── test_structured_log.py          JSON log ve çağrı kimliği ilişkilendirmesi.
+    ├── test_tools.py                   Araç modelleri ve FastMCP kaydı.
+    ├── test_cli.py                     CliRunner ile tüm iç içe komutlar ve çıkış kodları.
+    └── test_architecture.py            İmport yönü, sabitler modülü, dosya docstring'leri.
+```
+
+## 5. Kurulum ve çalıştırma
+
+```bash
+uv sync
+```
+
+```bash
+uv run tamga check-config tamga.yaml
+```
+
+```bash
+uv run ruff check . && uv run mypy --strict . && uv run pytest
+```
+
+Gereksinim: Python 3.11+, uv. Harici derleyiciler/analizörler yalnızca config'te
+`required: true` ise zorunludur; örnek `tamga.yaml` yalnızca host `gcc`'yi zorunlu tutar.
+
+## 6. CLI komutları ve örnekler
+
+| Komut | Argümanlar | Başarı | Hata | Faz 1 durumu |
+|---|---|---|---|---|
+| `tamga check-config` | `<config.yaml>` | 0 | 2: geçersiz config, 3: eksik harici araç | **mevcut** |
+| `tamga platform init` | `<klasör> [--non-interactive]` | 0 | 2: geçersiz girdi, 4: tanınamayan zorunlu bilgi | planlanan (iskelet → 4) |
+| `tamga platform check` | `<klasör>` | 0 | 5: conformance hatası | planlanan (iskelet → 5) |
+| `tamga platform reindex` | `<klasör>` | 0 | 6: indeksleme hatası | planlanan (iskelet → 6) |
+| `tamga platform list` | `[--config <yaml>]` | 0 | — | config'teki paketleri listeler |
+| `tamga search` | `<sorgu> [--package] [--doc-type] [--doc-id] [--revision] [--section] [--source] [--json]` | 0 | 7: arama motoru kullanılamıyor | planlanan (iskelet → 7) |
+| `tamga serve` | `--config <yaml>` | 0 | 2, 3 | config'i doğrular; sunucu planlanan (iskelet → 2) |
+
+Tüm çıkışlar `tamga.core.exit_codes.ExitCode` üzerinden yapılır. Tire'li tek kelime komutlar
+(`platform-init` vb.) yoktur.
+
+Örnek çıktı (`uv run tamga check-config tamga.yaml`):
+
+```
+warning: TOOLCHAIN_MISSING [toolchains.1]: toolchain target: executable 'arm-none-eabi-gcc' not found (hint: ...)
+package example_ic 0.1.0: device EXAMPLE-IC
+tool toolchain host: ok (/usr/bin/gcc, version 13.3.0)
+sqlite 3.x: fts5=yes, trigram=yes
+config OK
+```
+
+`check-config` sırası: YAML → `ProjectConfig` doğrulaması → yolların varlığı → paketlerin
+yüklenmesi, cihaz/board seçimi ve `core_api_version` uyumu → toolchain ve etkin analizörlerin
+varlığı ve sürüm aralığı → FTS5 yetenek testi. FTS5, SQLite sürümüne bakılarak değil, bellekte
+gerçek bir FTS5 sanal tablosu oluşturulup sorgulanarak test edilir; trigram tokenizer ayrıca
+denenir (yoksa yalnızca uyarı). Config hatası araç hatasından önceliklidir (2 > 3).
+
+## 7. Device, platform paketi ve proje farkı
+
+| Kavram | Kapsam | Nerede |
+|---|---|---|
+| **Device** (`DeviceDefinition`) | Tek bir cihazın gerçekleri: tür, erişim modeli, adresleme, bus protokolü, bloklar | `platform.yaml` → `devices` |
+| **Board** (`BoardDefinition`) | Cihaza **kimlikle** referans veren kart: clock kaynağı, pin atamaları | `platform.yaml` → `boards` |
+| **Platform paketi** | Cihaz başına, tekrar kullanılabilir: dokümanlar, header'lar, SVD, skill'ler, manifest, indeks | `platforms/<paket>/` |
+| **Proje** | İş başına: seçilen paketler (ör. bir MCU + bir harici entegre), derleyiciler, build, codegen, kurallar | `tamga.yaml` |
+
+`DeviceDefinition` alanları:
+
+| Alan | Görevi |
+|---|---|
+| `kind` | `mcu` \| `peripheral_ic` |
+| `access_model` | `memory_mapped` \| `spi` \| `i2c` |
+| `register_addressing` | Register **adres** genişliği ve **veri** genişliği (ayrı alanlar; veri için varsayılan + register başına istisna), adres adımı, otomatik adres artırma |
+| `bus_protocol` | Yalnızca spi/i2c: faz sırası ve genişlikleri, komut kodları, SPI modu, maks saat, I2C adresi |
+| `endianness` | Yalnızca anlamlıysa (çok baytlı aktarım / MCU bellek düzeni); tüm register'lar 8 bit ise reddedilir |
+| `core` / `memory_regions` | Yalnızca `mcu` |
+| `blocks` | Çevrebirimler / iç bloklar |
+
+Her değer `Sourced[T]` (değer + provenance) olarak tutulur; kaynakta olmayan değer **boş kalır**,
+varsayılanla doldurulmaz. Doğrulayıcı uyumsuz kombinasyonları reddeder (`peripheral_ic` +
+`memory_regions`, `mcu` + `spi`, memory_mapped + `bus_protocol`, i2c + `spi_mode` ...).
+
+`platform.yaml`: `package` (id, sürüm, `core_api_version` aralığı, vendor önekleri, yer tutucu
+harfler), `devices`, `boards`, `sources` (yol, sha256, tür, doküman kimliği, revizyon, alt biçim,
+tanıma yöntemi, `in_repo`), `coverage` (exact / cited_only / none sayıları). Vendor dosyaları
+repoya konmayabilir; yol + hash yeterlidir.
+
+`tamga.yaml` bölümleri: `profile`, `package_paths`, `packages`, `toolchains`, `build`
+(compile_commands **veya** include + define), `codegen` (işlem seviyesinde port API: bir register
+okuma/yazma = tek port çağrısı = tek CS çevrimi; port durum kodu döner), `analysis`, `rules`,
+`hooks` (critical hata = BLOCK sabit; informational: continue | warn | block), `citation`
+(strict | warn), `search`, `limits`.
+
+## 8. Provenance ve sonuç zarfı
+
+`Provenance`, `origin` alanıyla ayrılan dört modelin birleşimidir; kökenler asla karışmaz:
+
+| origin | İçerik | Tek satır örneği |
+|---|---|---|
+| `document` | kaynak türü, dosya, hash, doküman kimliği, revizyon, **PDF sayfa aralığı**, **basılı sayfa aralığı**, **dosya:satır** (üçü ayrı alan), bölüm, tablo/şekil, SVD yolu | `[fake_ic.h:1234]`, `[FAKE-IC datasheet Rev. Z, s. 56–58, Tablo 30]` |
+| `user_input` | hangi komutta/soruda, ne zaman | `[kullanıcı girdisi: platform init]` |
+| `derived` | türetme kuralı + dayandığı provenance'lar (boş olamaz) | `[türetilmiş: fake_ic.h:1234 + fake_ic.h:1240]` |
+| `tool_run` | araç adı, sürümü, tam komut satırı | `[araç: gcc 13.3.0: gcc -fsyntax-only drv.c]` |
+
+(Örneklerdeki numaralar biçim göstermek içindir.) PDF kaynağında `dosya:satır`, header kaynağında
+sayfa alanları doğrulayıcı tarafından reddedilir.
+
+**Sonuç zarfı** (`ResultEnvelope[T]`): `status` (ok | partial | error), `confidence`, `profile`,
+`items`, `truncated`, `next_cursor`, `warnings`, `provenance`, `error`. `T` mutlaka
+`ProvenancedItem` alt sınıfıdır, yani her öğe kendi provenance'ını taşır; provenance'sız öğe
+doğrulamadan geçmez. Başarılı zarf zarf düzeyinde provenance ister; `partial` bir uyarı ister;
+`error` bir `ToolError` (kod + mesaj + **hint**) ister.
+
+Hata kodları: `SOURCE_NOT_FOUND`, `REGISTER_NOT_FOUND`, `SOURCE_CONFLICT`, `PACKAGE_INVALID`,
+`PACKAGE_INCOMPATIBLE`, `TOOLCHAIN_MISSING`, `SEARCH_UNAVAILABLE`, `PROVIDER_FAILED`, `TIMEOUT`,
+`OUTPUT_TOO_LARGE`, `HOOK_BLOCKED` ve diğerleri (`tamga.core.errors.ErrorCode`); her kodun
+ajana ne yapacağını söyleyen varsayılan bir hint'i vardır.
+
+**Loglama:** satır başına bir JSON nesnesi; `tool_call`, `error`, `hook_decision`,
+`source_access` (hangi dosya/sayfa okundu), `config_check` olayları; hepsi `call_scope()` ile
+verilen çağrı kimliğini taşır.
+
+## 9. RegisterSourceParser, DocumentParser, RegisterDatabase, DocumentIndex ve SearchProvider
+
+| Sözleşme | Görev | Durum |
+|---|---|---|
+| `RegisterSourceParser` | `can_parse(path) -> skor`, `parse(path, context) -> RegisterParseResult` (register'lar + tanınamayan içerik raporu) | sözleşme mevcut; parser'lar planlanan |
+| `DocumentParser` | `can_parse(path) -> skor`, `parse(path, identifiers, context) -> DocumentParseResult` (chunk'lar + sayfa eşleme raporu) | sözleşme mevcut; parser planlanan (Faz 2) |
+| `PdfBackend` | sayfa metni, metadata, outline, PDF sayfa etiketleri | sözleşme mevcut; backend planlanan (Faz 2) |
+| `RegisterDatabase` | birden çok kaynağı birleştirir; farklılıkta `RegisterConflict` üretir, sessizce seçmez | sözleşme mevcut; implementasyon planlanan |
+| `DocumentIndex` | Core/araç/ajanın gördüğü tek arama arayüzü | sözleşme + `FederatedDocumentIndex` mevcut |
+| `SearchProvider` | `provider_id`, `capabilities()`, idempotent `upsert`, `delete_document`, `delete_by_source_hash`, `search`, `health` | sözleşme mevcut; FTS5 planlanan (Faz 2) |
+
+Parser'lar `tamga.register_parsers` / `tamga.document_parsers` entry point gruplarından veya
+modül düzeyinde `TAMGA_PLUGINS` listesi içeren bir dizinin taranmasıyla, **ayrı** kayıt
+defterlerinden keşfedilir. Register kayıt defteri yalnızca yapısal türleri, doküman kayıt
+defteri yalnızca `pdf_*` türlerini kabul eder.
+
+**Birleştirme kuralları** (`tamga.core.search_fusion`, mevcut):
+
+1. Önce `match_tier`: `exact_identifier > normalized_identifier > partial_identifier > lexical`
+   (`semantic` ileride `lexical` ile aynı katmanda).
+2. Farklı sağlayıcıların skorları karşılaştırılmaz; aynı katmanda birden çok sağlayıcı varsa
+   Reciprocal Rank Fusion (k = 60), tek sağlayıcıda kendi sırası.
+3. Aynı chunk tek sonuç olur; en yüksek katman korunur, bulan sağlayıcılar `found_by`'da listelenir.
+4. Kaynak güven seviyesi sıralamayı etkilemez; `source_confidence` olarak gösterilir ve filtrelenebilir.
+5. Bir sağlayıcı düşerse `status=partial` + uyarı; hiçbiri çalışmazsa `SEARCH_UNAVAILABLE`.
+6. Identifier'ı **tanımlayan** chunk'ın öne alınması `ranking_notes=[definition_priority]`,
+   `ranking_confidence=heuristic` ile işaretlenir.
+
+Filtreler: paket, cihaz, doküman türü, doküman kimliği, revizyon, bölüm, kaynak dosya, kaynak
+güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
+
+**Normalizasyon kuralları** (`tamga.core.identifiers`, mevcut, her biri test edilir):
+
+| # | Kural | Örnek | Sonuç |
+|---|---|---|---|
+| 1 | Ayırıcılar (`_ . -> ::` boşluk) birleşir, büyük harfe çevrilir | `GPIOA_MODER`, `GPIOA.MODER`, `gpioa->MODER`, `gpioa_moder` | aynı anahtar `GPIOA_MODER`; birebir aynı metin değilse katman `normalized` |
+| 2 | **Paketin beyan ettiği** vendor önekleri atılır | önekler `["REG_"]`: `REG_CTRL0` ~ `CTRL0` | `normalized`, asla `exact`; Core'da önek listesi yok |
+| 3 | Dizi/örnek indeksleri asla atılmaz | `ECAP1` vs `ECAP` | eşleşme yok |
+| 4 | Yer tutuculu adlar desen olarak eşlenir | `GPIOx_MODER` ~ `GPIOA_MODER` | `normalized` (desen) |
+| 5 | Ardışık token alt dizisi | `MODER` ~ `GPIOA_MODER` | `partial` |
+
+## 10. Tool, Hook ve Skill sözleşmeleri
+
+**Araçlar** (`tamga.tools`; modeller ve FastMCP imzaları mevcut, gövdeler planlanan):
+`platform_info`, `register_lookup`, `register_generate_header`, `doc_search`, `compile_check`,
+`static_analyze`, `memory_profile`, `protocol_decode`, `model_footprint`.
+
+- `register_lookup` bulamazsa `REGISTER_NOT_FOUND` + `doc_search`'e yönlendiren hint döner.
+- `register_generate_header` iki modludur: memory_mapped → `volatile` erişim makroları;
+  spi/i2c → config'teki işlem seviyesindeki port API'yi çağıran erişim fonksiyonları (register
+  adresi, adres ve veri genişliğiyle; port durum kodu yukarı taşınır). HAL varsayılmaz.
+- `compile_check` aynı kodu birden çok toolchain ile derler; sonuç toolchain başınadır.
+- `static_analyze` "kural kontrolü bulguları" döner; MISRA uygunluk sertifikası iddia etmez.
+- Profil davranışı: [docs/tool_profiles.md](docs/tool_profiles.md). Provenance hiçbir profilde
+  çıkarılmaz.
+
+**Hook'lar** (`tamga.core.hooks`; sözleşme mevcut, implementasyonlar Faz 4):
+
+- Sunucu tarafı event'ler (`before_tool_call`, `after_tool_call`, `before_compile`,
+  `after_compile`, `before_static_analysis`, `after_static_analysis`, `before_register_lookup`,
+  `after_memory_profile`) MCP sunucusunda tetiklenir → her çalışma modunda çalışır.
+- İstemci tarafı event'ler (`before_task`, `after_task`, `before_code_generation`,
+  `after_code_generation`, `before_file_modify`, `after_file_modify`, `before_response`)
+  yalnızca Tamga'nın kendi runner'ında (Faz 8) veya istemci hook adaptörüyle tetiklenir.
+- Karar: `CONTINUE | WARN | BLOCK | REQUIRE_APPROVAL` + mesaj + kanıt; en kısıtlayıcı kazanır
+  (`BLOCK > REQUIRE_APPROVAL > WARN > CONTINUE`); onay desteklenmiyorsa `REQUIRE_APPROVAL → BLOCK`.
+- Hook Protocol'ü: `id`, `events`, `priority`, `hook_class` (critical | informational),
+  `timeout_s`, `permissions`, `run(context) -> HookResult`. Critical hook hatası daima BLOCK.
+
+**Skill'ler** (`tamga.core.skills`; şema mevcut, yükleyici planlanan): Agent Skills biçimi —
+`SKILL.md` (frontmatter `name`, `description`), `references/`, `examples/`, `scripts/`. Tamga
+uzantıları: `version`, `requires`, `conflicts_with` (açık beyan), `platforms` (paket/cihaz),
+`recommended_tools`, `script_permissions`.
+
+## 11. Test ve doğrulama
+
+```bash
+uv run ruff check .
+```
+
+```bash
+uv run mypy --strict .
+```
+
+```bash
+uv run pytest
+```
+
+Testler gerçek harici araç çalıştırmaz: `check_config` `which`/`run`/FTS5 testini enjekte
+edilebilir alır. Testlerdeki tüm adres, sayfa, satır ve kodlar **açıkça sahtedir** (`FAKE-IC`,
+`fake_ic.h`). Mimari testleri import yönünü, ürün adlarının yalnızca `constants.py`'de
+yazıldığını ve her Python dosyasında modül docstring'i olduğunu denetler.
+
+## 12. Yeni cihaz/MCU ekleme süreci
+
+Hedef akış (Faz 2'den itibaren; Faz 1'de yalnızca şema ve iskelet vardır):
+
+1. `platforms/<yeni_paket>/` altına cihazın tüm dokümanlarını koyun: SVD → `svd/`, vendor C
+   header'ları → `headers/`, datasheet / reference manual / errata / app note → `docs/`.
+2. `tamga platform init platforms/<yeni_paket>` çalıştırın. Init dosyaları tanır (uzantı, içerik
+   imzası, parser skoru, PDF metadata), `platform.yaml`'ı üretir; kaynakta bulamadığı zorunlu
+   bilgileri sorar (`--non-interactive` ile sormaz, 4 ile çıkar). Kullanıcı yanıtları
+   `user_input` provenance'ıyla kaydedilir.
+3. `tamga platform check` ile conformance'ı, `tamga platform reindex` ile indeksi doğrulayın.
+4. Projenin `tamga.yaml`'ına paketi ve cihazı ekleyin, `tamga check-config` çalıştırın.
+
+Core değişmez. Kod yalnızca **yeni bir dosya biçimi** için yazılır: yeni bir
+`RegisterSourceParser`/`DocumentParser` bir entry point veya taranan dizin üzerinden eklenir.
+
+## 13. Faz durumu: mevcut ve planlanan
+
+| Faz | Kapsam | Durum |
+|---|---|---|
+| 1 | Foundation ve sözleşmeler; `check-config` | **mevcut** |
+| 2 | `platform init`, doküman indeksleme, FTS5 arama; ilk paket (SPI harici entegre) | planlanan |
+| 3 | Register, doküman, derleme araçları + ince MCP sunucusu; uçtan uca demo | planlanan |
+| 4 | Hook'lar, skill'ler, kaynak denetimi | planlanan |
+| 5 | Genişletilebilirlik kabul testi: MCU paketi | planlanan |
+| 6 | Memory profiler | planlanan |
+| 7 | Protocol analyzer, TinyML/DSP | planlanan |
+| 8 | Kendi runner'ı, yerel modeller, Skill Manager, interaktif netleştirme | planlanan |
+| 9 | Streamable HTTP, auth, workspace, Docker, CI | planlanan |
+
+Faz 1'de **mevcut** olanlar: tüm Pydantic modelleri ve Protocol'ler; `config_loader` ve
+`tamga check-config`; `platform list`; identifier normalizasyonu; arama sonuç birleştirme
+(`fuse_hits`, `FederatedDocumentIndex`); hook sonuç birleştirme; plugin kayıt defterleri;
+JSON log; FastMCP araç kaydı (gövdesiz).
+
+## 14. Kararlar ve gerekçeler
+
+1. **`mcp<2` sabitlendi.** MCP Python SDK 2.x'te `FastMCP`, `MCPServer` olarak yeniden
+   adlandırılmış; teknik çerçeve FastMCP dediği için 1.x serisi kullanılır. 2.x'e geçiş ayrı
+   karar olarak önerilecek.
+2. **src/ düzeni, tek Python paketi `tamga`.** İstenen `core/`, `sources/`, `search/`, `tools/`,
+   `hooks/`, `skills/` klasörleri `src/tamga/` altında; `platforms/` ve `tests/` depo kökünde.
+   Böylece platform paketleri (veri) koddan fiziksel olarak ayrı kalır.
+3. **Hook/skill sözleşmeleri `core/` içinde, implementasyon klasörleri boş.** Config ve skill
+   şeması bu tipleri kullandığı için sözleşme Core'da; `tamga.hooks`/`tamga.skills` yalnızca
+   implementasyonları barındıracak.
+4. **Birleştirme ve normalizasyon Core'da gerçekten implement edildi.** Bunlar sağlayıcıdan
+   bağımsız sözleşme kurallarıdır ve test edilmeleri istenmişti; FTS5'e özgü hiçbir şey içermezler.
+5. **Sürüm aralıkları PEP 440 sözdizimiyle (`packaging`).** `>=1.0,<2.0` gibi semver uyumlu
+   aralıkları karşılar, ek bağımlılık hafiftir; `^`/`~` operatörleri desteklenmez.
+6. **FTS5 yokluğu çıkış kodu 3.** "Eksik harici araç" sınıfına en yakın kod; trigram yokluğu
+   yalnızca uyarıdır (kısmi identifier araması zayıflar ama çalışır).
+7. **Toolchain/analizörde `required` alanı.** Örnek config'in hedef derleyicisi olmayan bir
+   makinede de 0 dönebilmesi için; zorunlu olmayan eksik araç uyarıdır.
+8. **İskelet komutların çıkış kodları:** `platform init` → 4 (hiç parser yok, zorunlu bilgi
+   tanınamıyor), `check` → 5, `reindex` → 6, `search` → 7, `serve` → config geçerliyse 2.
+9. **Device uyumluluk kuralları katı:** `mcu` ⇒ `memory_mapped`, `peripheral_ic` ⇒ `spi|i2c`.
+   Paralel/FMC bus üzerinden bellek eşlemeli harici entegreler şimdilik reddedilir (bkz. açık sorular).
+10. **`register_json`'da sayfa = `pdf_page` veya `printed_page`'den en az biri.** İkisi de
+    kaynağı tekil olarak gösterir; mühendis hangisini görüyorsa onu yazar.
+11. **`chunk_id` doğrulayıcıda yeniden hesaplanır.** Kararlılık sözleşmesi model düzeyinde
+    zorlanır; idempotent upsert buna dayanır.
+12. **Kayıt defterleri tür kontrolü yapar.** `runtime_checkable` Protocol yalnızca öznitelik
+    varlığına bakar; register/doküman kayıt defterleri ayrıca `source_kinds`'ın yapısal / PDF
+    olduğunu doğrular, böylece iki taraf kayıtta da karışmaz.
+
+## 15. Açık sorular
+
+1. Bellek eşlemeli harici entegreler (FMC/paralel bus) `peripheral_ic` + `memory_mapped` olarak
+   desteklenmeli mi?
+2. "En yeni revizyon" nasıl belirlenecek: revizyon dizgisinin doğal sıralaması mı, yoksa
+   `platform.yaml`'da kaynak başına açık `supersedes` alanı mı? (Önerim: açık alan.)
+3. `partial_identifier` yalnızca sorgu → aday yönünde (sorgu adayın alt dizisi) tanımlı; ters
+   yön (aday sorgunun alt dizisi) de kısmi sayılmalı mı?
+4. Tamga frontmatter uzantıları Agent Skills'te üst düzey anahtar olarak mı kalsın, yoksa
+   standarttaki `metadata` haritasının altına mı taşınsın?
+5. `serve` iskeleti Faz 3'e kadar hangi kodla çıkmalı? (Şu an config geçerliyse 2.)
+6. `compile_check` için toolchain sürüm aralığı uyuşmazlığı Faz 3'te de engelleyici mi olacak,
+   yoksa uyarı mı?
+7. Dizi indeksleri köşeli parantezle yazıldığında (`ECAP[1]`) `ECAP1` ile eşdeğer mi sayılmalı?
+   Şu an `ECAP_1` anahtarına normalize olur ve `ECAP1` ile eşleşmez.
+
+## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
+
+- pypdfium2: `PdfDocument.get_metadata_dict()` ve `PdfDocument.get_toc()` adları/davranışı.
+- pypdfium2: PDF sayfa etiketlerinin (`/PageLabels`) yüksek seviye API'de sunulup sunulmadığı.
+- pypdf: `PdfReader.page_labels` özelliğinin varlığı ve dönüş biçimi.
+- Agent Skills: frontmatter'da bilinmeyen üst düzey anahtarların katı doğrulayıcılarca reddedilip
+  reddedilmediği.

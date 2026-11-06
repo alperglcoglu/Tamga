@@ -1,0 +1,79 @@
+# Example project config. Paths are relative to this file.
+profile: standard
+
+package_paths: [platforms]
+packages:
+  - id: example_ic          # by id (searched in package_paths) ...
+    device: EXAMPLE-IC
+  # - path: platforms/some_mcu   # ... or by path; a project may combine an MCU and an IC
+  #   device: SOME-MCU
+  #   board: some-board
+
+toolchains:
+  - id: host
+    kind: gcc
+    role: host
+    version: ">=9"
+    arch_flags: []
+  - id: target
+    kind: arm_none_eabi_gcc
+    role: target
+    arch_flags: ["-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=hard", "-mfpu=fpv4-sp-d16"]
+    required: false         # reported as a warning when absent
+
+build:
+  include_dirs: [platforms/example_ic/headers]
+  defines: ["EXIC_USE_PORT=1"]
+  c_standard: c99
+
+codegen:
+  macro_prefix: EXIC_
+  function_prefix: exic_
+  naming: upper_snake
+  port:
+    # One register access = one port call (command, address and data in one CS cycle).
+    read_fn: exic_port_read_reg
+    write_fn: exic_port_write_reg
+    context_type: "struct exic_port *"
+    status_type: int32_t
+    status_ok: "0"
+    read_signature: "{status_type} {read_fn}({context_type} ctx, uint32_t addr, uint8_t addr_width_bits, uint32_t *value, uint8_t data_width_bits)"
+    write_signature: "{status_type} {write_fn}({context_type} ctx, uint32_t addr, uint8_t addr_width_bits, uint32_t value, uint8_t data_width_bits)"
+
+analysis:
+  analyzers:
+    - kind: clang_tidy
+      enabled: true
+      rule_sets: ["bugprone-*", "cert-*"]
+      required: false
+    - kind: cppcheck
+      enabled: true
+      rule_sets: ["misra-c2012"]
+      required: false
+  suppression:
+    allow_inline: true
+    require_justification: true
+
+rules:
+  forbid_dynamic_alloc: true
+  forbid_recursion: true
+  max_function_lines: 80
+
+hooks:
+  enabled: []
+  disabled: []
+  informational_failure_policy: warn   # critical hook failure is always BLOCK
+
+citation:
+  mode: strict
+
+search:
+  providers: [fts5]
+  default_limit: 10
+  revision_policy: latest
+
+limits:
+  subprocess_timeout_s: 60
+  max_output_bytes: 1000000
+  hook_timeout_s: 10
+  self_heal_max_iterations: 3

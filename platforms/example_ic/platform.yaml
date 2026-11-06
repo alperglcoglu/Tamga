@@ -1,0 +1,35 @@
+# Example platform package skeleton. All values are FAKE and exist only to show the schema.
+# `tamga platform init <folder>` (Phase 2) generates this file from the documents in
+# docs/, headers/ and svd/; engineers may edit it afterwards.
+package:
+  id: example_ic
+  version: 0.1.0
+  core_api_version: ">=1.0,<2.0"
+  description: Empty example of an SPI peripheral IC package (fake data).
+  vendor_prefixes: ["EXREG_", "EXBITM_", "EXBITP_"]
+  placeholder_tokens: ["x", "n"]
+
+devices:
+  - id: EXAMPLE-IC
+    name: Example SPI peripheral (fake)
+    kind:
+      value: peripheral_ic
+      provenance: {origin: user_input, context: platform init, given_at: "2026-11-06T00:00:00Z"}
+    access_model:
+      value: spi
+      provenance: {origin: user_input, context: platform init, given_at: "2026-11-06T00:00:00Z"}
+    register_addressing:
+      address_width_bits:
+        value: 16
+        provenance: {origin: user_input, context: platform init, given_at: "2026-11-06T00:00:00Z"}
+      default_data_width_bits:
+        value: 32
+        provenance: {origin: user_input, context: platform init, given_at: "2026-11-06T00:00:00Z"}
+    # spi_mode, max_clock_hz, command codes and endianness are not in any source yet,
+    # so they stay empty instead of being defaulted.
+    bus_protocol: {}
+    blocks: []
+
+boards: []
+sources: []
+coverage: {exact: 0, cited_only: 0, none: 0}

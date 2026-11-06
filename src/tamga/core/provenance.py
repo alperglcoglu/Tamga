@@ -1,0 +1,191 @@
+"""Provenance model: where every piece of information came from.
+
+Layer: core. Every tool result, register, device fact, document chunk and search hit
+carries a :data:`Provenance`. The four origins (document, user input, derived, tool run)
+are separate models of a discriminated union and are never mixed. PDF page range, printed
+page range and ``file:line`` are separate fields and never substitute for each other.
+Related: :mod:`tamga.core.envelope`, :mod:`tamga.core.device`, :mod:`tamga.core.registers`.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import PurePath
+from typing import Annotated, Generic, Literal, TypeVar
+
+from pydantic import Field, model_validator
+
+from tamga.core.base import TamgaModel
+from tamga.core.enums import PDF_KIND_LABELS, Confidence, SourceKind, weakest_confidence
+
+
+class PdfPageRange(TamgaModel):
+    """1-based physical PDF page range (as a PDF viewer's page index shows it)."""
+
+    start: int = Field(ge=1)
+    end: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> PdfPageRange:
+        if self.end < self.start:
+            raise ValueError("PDF page range end must be >= start")
+        return self
+
+
+class PrintedPageRange(TamgaModel):
+    """Page labels as printed on the page (e.g. ``"56"`` or ``"iv"``); not necessarily numeric."""
+
+    start: str = Field(min_length=1)
+    end: str = Field(min_length=1)
+
+
+class LineRange(TamgaModel):
+    """1-based line range inside a text source (``file:line``)."""
+
+    start: int = Field(ge=1)
+    end: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> LineRange:
+        if self.end < self.start:
+            raise ValueError("line range end must be >= start")
+        return self
+
+
+def _span(start: str, end: str) -> str:
+    return start if start == end else f"{start}–{end}"
+
+
+class DocumentProvenance(TamgaModel):
+    """Information read from a file in a platform package (structural source or PDF)."""
+
+    origin: Literal["document"] = "document"
+    source_kind: SourceKind
+    file: str = Field(min_length=1, description="Path of the source file, relative to the package.")
+    source_hash: str | None = Field(default=None, description="sha256 of the file at read time.")
+    doc_id: str | None = None
+    revision: str | None = None
+    pdf_pages: PdfPageRange | None = None
+    printed_pages: PrintedPageRange | None = None
+    lines: LineRange | None = None
+    section: str | None = None
+    table: str | None = None
+    figure: str | None = None
+    svd_path: str | None = Field(default=None, description="Path inside an SVD file, e.g. 'peripheral/register/field'.")
+
+    @model_validator(mode="after")
+    def _locators_match_kind(self) -> DocumentProvenance:
+        if self.source_kind.is_pdf:
+            if self.lines is not None:
+                raise ValueError("file:line locator is not valid for a PDF source")
+            if self.svd_path is not None:
+                raise ValueError("svd_path is only valid for an SVD source")
+        else:
+            if self.pdf_pages is not None or self.printed_pages is not None:
+                raise ValueError("page locators are only valid for PDF sources")
+            if self.svd_path is not None and self.source_kind is not SourceKind.SVD:
+                raise ValueError("svd_path is only valid for an SVD source")
+        return self
+
+    def short(self) -> str:
+        """One-line form without brackets, e.g. ``X datasheet Rev. B, s. 5–6, Tablo 3``."""
+        if not self.source_kind.is_pdf:
+            name = PurePath(self.file).name
+            if self.lines is not None:
+                return f"{name}:{_span(str(self.lines.start), str(self.lines.end))}"
+            if self.svd_path is not None:
+                return f"{name}: {self.svd_path}"
+            return name
+        parts: list[str] = []
+        label = " ".join(p for p in (self.doc_id or PurePath(self.file).name, PDF_KIND_LABELS[self.source_kind]) if p)
+        if self.revision:
+            label = f"{label} Rev. {self.revision}"
+        parts.append(label)
+        if self.printed_pages is not None:
+            parts.append(f"s. {_span(self.printed_pages.start, self.printed_pages.end)}")
+        elif self.pdf_pages is not None:
+            parts.append(f"PDF s. {_span(str(self.pdf_pages.start), str(self.pdf_pages.end))}")
+        if self.section:
+            parts.append(f"Bölüm {self.section}")
+        if self.table:
+            parts.append(f"Tablo {self.table}")
+        if self.figure:
+            parts.append(f"Şekil {self.figure}")
+        return ", ".join(parts)
+
+
+class UserInputProvenance(TamgaModel):
+    """Information the user declared (e.g. answered during ``platform init``)."""
+
+    origin: Literal["user_input"] = "user_input"
+    context: str = Field(min_length=1, description="Command or question where it was given.")
+    given_at: datetime
+
+    def short(self) -> str:
+        """One-line form without brackets."""
+        return f"kullanıcı girdisi: {self.context}"
+
+
+class ToolRunProvenance(TamgaModel):
+    """Information produced by running an external or internal tool."""
+
+    origin: Literal["tool_run"] = "tool_run"
+    tool: str = Field(min_length=1)
+    version: str | None = None
+    command_line: list[str] = Field(min_length=1)
+
+    def short(self) -> str:
+        """One-line form without brackets."""
+        name = f"{self.tool} {self.version}" if self.version else self.tool
+        return f"araç: {name}: {' '.join(self.command_line)}"
+
+
+class DerivedProvenance(TamgaModel):
+    """Information computed from other sourced information by a named rule."""
+
+    origin: Literal["derived"] = "derived"
+    rule: str = Field(min_length=1, description="Derivation rule, e.g. 'mask = (1<<width)-1 << pos'.")
+    based_on: list[Provenance] = Field(min_length=1)
+
+    def short(self) -> str:
+        """One-line form without brackets."""
+        return "türetilmiş: " + " + ".join(p.short() for p in self.based_on)
+
+
+Provenance = Annotated[
+    DocumentProvenance | UserInputProvenance | DerivedProvenance | ToolRunProvenance,
+    Field(discriminator="origin"),
+]
+"""Discriminated union of all provenance origins."""
+
+DerivedProvenance.model_rebuild()
+
+
+def format_provenance(p: Provenance) -> str:
+    """Return the one-line human-readable form, e.g. ``[fake_ic.h:1234]``."""
+    return f"[{p.short()}]"
+
+
+def confidence_of(p: Provenance) -> Confidence:
+    """Default confidence implied by a provenance (structural → exact, PDF → cited, ...)."""
+    if isinstance(p, DocumentProvenance):
+        return Confidence.CITED if p.source_kind.is_pdf else Confidence.EXACT
+    if isinstance(p, UserInputProvenance):
+        return Confidence.USER_ASSERTED
+    if isinstance(p, ToolRunProvenance):
+        return Confidence.EXACT
+    return weakest_confidence([confidence_of(b) for b in p.based_on])
+
+
+T = TypeVar("T")
+
+
+class Sourced(TamgaModel, Generic[T]):
+    """A single value bound to its provenance.
+
+    Use ``Sourced[int] | None`` for optional facts: ``None`` means "not found in any
+    source" and must never be replaced by a default value.
+    """
+
+    value: T
+    provenance: Provenance

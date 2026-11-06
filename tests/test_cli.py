@@ -1,0 +1,163 @@
+"""CLI contract tests: nested command names, exit codes through the ExitCode enum."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from tamga.cli import app
+from tamga.constants import CONFIG_FILENAME
+from tamga.core import config_loader
+from tamga.core.exit_codes import ExitCode
+from tests.factories import fts5_ok, project_config, write_project
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _capable_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config_loader, "probe_fts5", fts5_ok)
+
+
+def _host_toolchain() -> list[dict[str, str]]:
+    # The Python interpreter stands in for a compiler: it exists and answers --version.
+    return [{"id": "host", "kind": "gcc", "role": "host", "path": sys.executable}]
+
+
+def test_exit_code_values_match_contract() -> None:
+    assert {c.name: int(c) for c in ExitCode} == {
+        "OK": 0,
+        "INVALID_INPUT": 2,
+        "EXTERNAL_TOOL_MISSING": 3,
+        "REQUIRED_INFO_UNRECOGNIZED": 4,
+        "CONFORMANCE_FAILED": 5,
+        "INDEXING_FAILED": 6,
+        "SEARCH_UNAVAILABLE": 7,
+    }
+
+
+def test_check_config_ok(tmp_path: Path) -> None:
+    cfg = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
+    result = runner.invoke(app, ["check-config", str(cfg)])
+    assert result.exit_code == ExitCode.OK, result.output
+    assert "config OK" in result.output
+
+
+def test_check_config_invalid(tmp_path: Path) -> None:
+    cfg = write_project(tmp_path, project_config(profile="loud", toolchains=_host_toolchain()))
+    result = runner.invoke(app, ["check-config", str(cfg)])
+    assert result.exit_code == ExitCode.INVALID_INPUT
+    assert "CONFIG_INVALID" in result.output and "profile" in result.output
+
+
+def test_check_config_missing_file(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["check-config", str(tmp_path / CONFIG_FILENAME)])
+    assert result.exit_code == ExitCode.INVALID_INPUT
+    assert "not found" in result.output
+
+
+def test_check_config_missing_tool(tmp_path: Path) -> None:
+    tc = [{"id": "t", "kind": "gcc", "role": "target", "path": str(tmp_path / "no-such-cc")}]
+    cfg = write_project(tmp_path, project_config(toolchains=tc))
+    result = runner.invoke(app, ["check-config", str(cfg)])
+    assert result.exit_code == ExitCode.EXTERNAL_TOOL_MISSING
+    assert "TOOLCHAIN_MISSING" in result.output
+
+
+def test_check_config_without_fts5(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        config_loader, "probe_fts5", lambda: config_loader.Fts5Probe(False, False, "0.0.0", "no such module: fts5")
+    )
+    cfg = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
+    result = runner.invoke(app, ["check-config", str(cfg)])
+    assert result.exit_code == ExitCode.EXTERNAL_TOOL_MISSING
+    assert "CAPABILITY_MISSING" in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (["platform", "init", "somewhere"], ExitCode.REQUIRED_INFO_UNRECOGNIZED),
+        (["platform", "init", "somewhere", "--non-interactive"], ExitCode.REQUIRED_INFO_UNRECOGNIZED),
+        (["platform", "check", "somewhere"], ExitCode.CONFORMANCE_FAILED),
+        (["platform", "reindex", "somewhere"], ExitCode.INDEXING_FAILED),
+        (["search", "FAKE_REG"], ExitCode.SEARCH_UNAVAILABLE),
+        (
+            [
+                "search",
+                "FAKE_REG",
+                "--package",
+                "p",
+                "--doc-type",
+                "pdf_datasheet",
+                "--doc-id",
+                "d",
+                "--revision",
+                "Z",
+                "--section",
+                "1",
+                "--source",
+                "f.pdf",
+                "--json",
+            ],
+            ExitCode.SEARCH_UNAVAILABLE,
+        ),
+    ],
+)
+def test_skeleton_commands_are_callable(args: list[str], code: ExitCode) -> None:
+    result = runner.invoke(app, args)
+    assert result.exit_code == code, result.output
+    assert "not implemented" in result.output
+
+
+def test_platform_list_without_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["platform", "list"])
+    assert result.exit_code == ExitCode.OK
+
+
+def test_platform_list_with_config(tmp_path: Path) -> None:
+    cfg = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
+    result = runner.invoke(app, ["platform", "list", "--config", str(cfg)])
+    assert result.exit_code == ExitCode.OK
+    assert "fake_ic" in result.output
+
+
+def test_serve_validates_config_first(tmp_path: Path) -> None:
+    bad = write_project(tmp_path, project_config(profile="loud"))
+    assert runner.invoke(app, ["serve", "--config", str(bad)]).exit_code == ExitCode.INVALID_INPUT
+    good = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
+    result = runner.invoke(app, ["serve", "--config", str(good)])
+    assert result.exit_code == ExitCode.INVALID_INPUT
+    assert "not implemented" in result.output
+
+
+def test_serve_missing_tool_exit_3(tmp_path: Path) -> None:
+    tc = [{"id": "t", "kind": "gcc", "role": "target", "path": str(tmp_path / "no-such-cc")}]
+    cfg = write_project(tmp_path, project_config(toolchains=tc))
+    assert runner.invoke(app, ["serve", "--config", str(cfg)]).exit_code == ExitCode.EXTERNAL_TOOL_MISSING
+
+
+@pytest.mark.parametrize("dashed", ["platform-init", "platform-check", "platform-reindex", "platform-list"])
+def test_dashed_single_word_commands_do_not_exist(dashed: str) -> None:
+    assert runner.invoke(app, [dashed, "x"]).exit_code != ExitCode.OK
+
+
+@pytest.mark.parametrize("args", [["--help"], ["platform", "--help"], ["check-config", "--help"], ["search", "--help"]])
+def test_help(args: list[str]) -> None:
+    assert runner.invoke(app, args).exit_code == ExitCode.OK
+
+
+def test_cli_source_uses_exit_code_enum_only() -> None:
+    import ast
+
+    import tamga.cli as cli_module
+
+    tree = ast.parse(Path(cli_module.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "Exit":
+            for kw in node.keywords:
+                assert not isinstance(kw.value, ast.Constant), "typer.Exit must use ExitCode"
