@@ -273,6 +273,26 @@ def _previous_decision(ctx: _Ctx, doc_id: str, revs: set[str]) -> tuple[str, Pro
     return None
 
 
+def _kept_external_sources(ctx: _Ctx, found: set[Path]) -> list[SourceEntry]:
+    """Earlier ``in_repo: false`` sources that are not on this disk (vendor files kept out of git).
+
+    They stay in ``platform.yaml`` unchanged (path, hash, decisions) with a warning; dropping them
+    would silently lose the facts they provide. A missing ``in_repo: true`` source is not kept.
+    """
+    if ctx.previous is None:
+        return []
+    kept: list[SourceEntry] = []
+    for s in ctx.previous.manifest.sources:
+        if s.path in found or s.in_repo or (ctx.root / s.path).is_file():
+            continue
+        kept.append(s)
+        ctx.report.warnings.append(
+            f"{s.path.as_posix()}: external source (in_repo: false) not present here; kept from the previous "
+            "platform.yaml; facts it provides stay as recorded"
+        )
+    return kept
+
+
 def _resolve_revisions(ctx: _Ctx, sources: list[SourceEntry]) -> list[SourceEntry] | None:
     by_doc: dict[str, list[SourceEntry]] = {}
     for s in sources:
@@ -352,6 +372,7 @@ def _device(ctx: _Ctx, opts: InitOptions, proposal_id: str | None) -> DeviceDefi
             register_addressing=prev.register_addressing if prev else None,
             bus_protocol=prev.bus_protocol if prev else None,
             endianness=prev.endianness if prev else None,
+            blocks=prev.blocks if prev else [],
         )
     except ValidationError as exc:
         ctx.report.errors.append(f"device: {exc.errors()[0]['msg']}")
@@ -458,6 +479,7 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
                 "score": entry.recognition_score,
             }
         )
+    sources += _kept_external_sources(ctx, {s.path for s in sources})
     resolved = _resolve_revisions(ctx, sources)
     proposal_id = next((i.doc_id.value for i in identities if i.kind is SourceKind.PDF_DATASHEET), None)
     device = _device(ctx, opts, proposal_id)
@@ -487,7 +509,10 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
         report.errors.append(f"platform.yaml would be invalid: {exc.errors()[0]['msg']}")
         return InitOutcome(ExitCode.INVALID_INPUT, report)
     build = build_register_database(Package(root, draft), registries)
+    kept = {s.path.as_posix() for s in resolved if not s.in_repo and not (root / s.path).is_file()}
     for problem in build.problems:
+        if problem.path in kept:
+            continue  # already reported as a kept external source
         report.errors.append(f"{problem.path}: {problem.message}")
     if report.errors:
         report.questions = list(prompter.log)

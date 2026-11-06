@@ -183,7 +183,7 @@ sources:
   recognition: pdf_metadata
   recognition_score: 0.4
   devices: []
-  in_repo: false
+  in_repo: true
   supersedes: []
 - path: headers/ad5940.h
   sha256: 09a6f62790f86afe0e6fc9b07b8d5b42fcbe4dffed190f5ec37bc272f2b3c3a2
