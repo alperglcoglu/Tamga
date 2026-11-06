@@ -253,3 +253,9 @@ def test_cited_only_entry_explains_its_missing_block(fake_package_root: Path) ->
     assert all(
         e.block is not None and e.unassigned_reason is None for e in report.coverage.entries if e.level.value == "exact"
     )
+
+
+def test_repo_manifests_use_portable_source_paths() -> None:
+    for name in REPO_PACKAGES:
+        raw = yaml.safe_load((REPO_PLATFORMS / name / PLATFORM_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        assert all("\\" not in s["path"] for s in raw.get("sources", [])), name

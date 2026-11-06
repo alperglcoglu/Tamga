@@ -292,3 +292,11 @@ def test_package_readme_is_a_note_not_a_source(tmp_path: Path) -> None:
     (root / "docs" / "README.md").write_text("not at the root: still reported\n", encoding="utf-8")
     out = run_init(InitOptions(root, True, **OPTS), NonInteractivePrompter())  # type: ignore[arg-type]
     assert sorted(out.report.unrecognized) == ["docs/README.md", "docs/notes.txt"]
+
+
+def test_manifest_source_paths_are_written_with_forward_slashes() -> None:
+    """A platform.yaml written on Windows must not contain ``docs\\x.pdf`` (seen in a real package)."""
+    from tamga.platform.manifest_io import portable_paths
+
+    data = {"sources": [{"path": "docs\\ad\\x.pdf"}, {"path": "headers/x.h"}], "package": {"id": "p"}}
+    assert portable_paths(data)["sources"] == [{"path": "docs/ad/x.pdf"}, {"path": "headers/x.h"}]

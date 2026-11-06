@@ -193,7 +193,7 @@ devices:
         end: 358
 boards: []
 sources:
-- path: docs\ad5940-5941.pdf
+- path: docs/ad5940-5941.pdf
   sha256: b4842afc9c3558cd86e9d87cbe9b8cb713fbc525611ae5e551df243dedf36830
   kind: pdf_datasheet
   doc_id: AD5940/AD5941
@@ -202,7 +202,7 @@ sources:
   devices: []
   in_repo: true
   supersedes: []
-- path: headers\ad5940.h
+- path: headers/ad5940.h
   sha256: 09a6f62790f86afe0e6fc9b07b8d5b42fcbe4dffed190f5ec37bc272f2b3c3a2
   kind: c_header
   sub_format: adi_bitp_bitm

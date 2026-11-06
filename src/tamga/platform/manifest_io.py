@@ -2,13 +2,15 @@
 
 Layer: application. The manifest is dumped in JSON mode (paths, enums and datetimes become plain
 YAML scalars) and keeps empty optional facts out of the file; reading it back yields the same
-manifest (tests check the round trip). The comment header lists the assumptions ``platform init``
+manifest (tests check the round trip). Source paths are always written with ``/`` so a package
+written on Windows works everywhere. The comment header lists the assumptions ``platform init``
 made, so a reader of ``platform.yaml`` sees which values were guessed.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -29,9 +31,21 @@ def existing_comments(root: Path) -> list[str]:
     return out
 
 
+def portable_paths(data: dict[str, Any]) -> dict[str, Any]:
+    """Source paths with ``/`` separators, whatever the OS that writes the file.
+
+    ``SourceEntry.path`` is a ``Path``; dumped on Windows it would become ``docs\\x.pdf``, which
+    other systems read as one file name. Packages are shared through git, so the file is portable.
+    """
+    for src in data.get("sources", []):
+        if isinstance(src.get("path"), str):
+            src["path"] = src["path"].replace("\\", "/")
+    return data
+
+
 def write_manifest(root: Path, manifest: PlatformManifest, comments: list[str]) -> Path:
     """Write ``root/platform.yaml``; ``comments`` become the leading comment block."""
-    data = manifest.model_dump(mode="json", exclude_none=True)
+    data = portable_paths(manifest.model_dump(mode="json", exclude_none=True))
     body = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120)
     header = "".join(f"# {c}\n" if c else "#\n" for c in comments)
     path = root / PLATFORM_MANIFEST_FILENAME
