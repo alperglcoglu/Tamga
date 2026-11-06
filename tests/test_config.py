@@ -257,12 +257,36 @@ def test_trigram_missing_is_warning(tmp_path: Path) -> None:
     assert any(i.code is ErrorCode.CAPABILITY_MISSING for i in report.issues)
 
 
-def test_unregistered_search_provider_is_capability_missing(tmp_path: Path) -> None:
+def test_unregistered_search_provider_id_is_a_config_error(tmp_path: Path) -> None:
     t = FakeTools()
-    report = check_config(write_project(tmp_path), which=t.which, run=t.run, search_providers=dict)
-    assert report.exit_code is ExitCode.EXTERNAL_TOOL_MISSING
-    assert [(i.code, i.location) for i in report.errors] == [(ErrorCode.CAPABILITY_MISSING, "search.providers.0")]
-    assert "no search provider registered as 'fts5'" in report.errors[0].message
+    cfg = write_project(tmp_path, project_config(search={"providers": ["fts5"]}))
+    report = check_config(cfg, which=t.which, run=t.run, search_providers=dict)
+    assert report.exit_code is ExitCode.INVALID_INPUT
+    assert [(i.code, i.location) for i in report.errors] == [(ErrorCode.CONFIG_INVALID, "search.providers.0")]
+    assert "search provider 'fts5' is not registered (registered: none)" in report.errors[0].message
+
+
+def test_without_providers_key_every_discovered_provider_is_checked(tmp_path: Path) -> None:
+    from tests.factories import FakeSearchProvider
+
+    cfg = project_config()
+    cfg["search"] = {"default_limit": 5}
+    t = FakeTools()
+    two = {"alpha": FakeSearchProvider("alpha"), "beta": FakeSearchProvider("beta")}
+    report = check_config(write_project(tmp_path, cfg), which=t.which, run=t.run, search_providers=lambda: two)
+    assert report.exit_code is ExitCode.OK
+    assert [h.provider_id for h in report.search] == ["alpha", "beta"]
+    none = check_config(write_project(tmp_path, cfg), which=t.which, run=t.run, search_providers=dict)
+    assert none.exit_code is ExitCode.EXTERNAL_TOOL_MISSING
+    assert [(i.code, i.message) for i in none.errors] == [
+        (ErrorCode.CAPABILITY_MISSING, "no search provider is installed")
+    ]
+
+
+@pytest.mark.parametrize("providers", [[], ["Bad Id"], ["x", "x"]])
+def test_search_provider_ids_are_validated(providers: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        ProjectConfig.model_validate(project_config(search={"providers": providers}))
 
 
 def test_default_search_providers_come_from_entry_points(tmp_path: Path) -> None:

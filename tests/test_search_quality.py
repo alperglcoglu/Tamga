@@ -20,6 +20,7 @@ import pytest
 
 from tamga.core.device import AccessModel, DeviceKind
 from tamga.core.enums import MatchKind, MatchTier, ResultStatus
+from tamga.core.errors import WarningCode
 from tamga.core.exit_codes import ExitCode
 from tamga.core.search import RankingNote, SearchFilters, SearchResult
 from tamga.platform.build import Package, load_package
@@ -357,7 +358,9 @@ def test_real_ad5941_device_specific_content(tmp_path: Path) -> None:
     assert any("GPIO5 is available on AD5940 only" in n["excerpt"] for n in other)
     assert any(n["device"] == "AD5941" and n["applies_to_package"] for n in notes)  # "The AD5941 has three GPIO pins"
     out = search_packages([pkg], "AIN6", SearchFilters(), 10)
-    flagged = [
-        i for i in out.envelope.items if any(not n.applies_to_package for n in out.device_notes.get(i.chunk_id, []))
-    ]
+    flagged = [i for i in out.envelope.items if any(not n.applies_to_package for n in i.device_notes)]
     assert flagged
+    assert out.envelope.status is ResultStatus.OK
+    assert {w.component for w in out.envelope.warnings if w.code is WarningCode.DEVICE_SPECIFIC} >= {
+        i.chunk_id for i in flagged
+    }

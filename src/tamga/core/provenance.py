@@ -9,11 +9,12 @@ Related: :mod:`tamga.core.envelope`, :mod:`tamga.core.device`, :mod:`tamga.core.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import PurePath
 from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from tamga.core.base import TamgaModel
 from tamga.core.enums import PDF_KIND_LABELS, Confidence, SourceKind, weakest_confidence
@@ -52,6 +53,25 @@ class LineRange(TamgaModel):
         return self
 
 
+def package_relative(path: str) -> str:
+    """Validate and normalize a package-relative path: ``/`` separators, never absolute, no ``..``.
+
+    A backslash is taken as a separator (a path written on Windows). The file's identity is its
+    sha256, not its path; the path only locates the file inside the package.
+    """
+    text = str(path).replace("\\", "/").strip()
+    if not text:
+        raise ValueError("path must not be empty")
+    if text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        raise ValueError(f"path must be relative to the package root, not absolute: {path!r}")
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    if not parts:
+        raise ValueError(f"path names no file: {path!r}")
+    if ".." in parts:
+        raise ValueError(f"path must stay inside the package (no '..'): {path!r}")
+    return "/".join(parts)
+
+
 def _span(start: str, end: str) -> str:
     return start if start == end else f"{start}–{end}"
 
@@ -61,7 +81,9 @@ class DocumentProvenance(TamgaModel):
 
     origin: Literal["document"] = "document"
     source_kind: SourceKind
-    file: str = Field(min_length=1, description="Path of the source file, relative to the package.")
+    file: str = Field(
+        min_length=1, description="Path of the source file, relative to the package root, with '/' separators."
+    )
     source_hash: str | None = Field(default=None, description="sha256 of the file at read time.")
     doc_id: str | None = None
     revision: str | None = None
@@ -72,6 +94,11 @@ class DocumentProvenance(TamgaModel):
     table: str | None = None
     figure: str | None = None
     svd_path: str | None = Field(default=None, description="Path inside an SVD file, e.g. 'peripheral/register/field'.")
+
+    @field_validator("file")
+    @classmethod
+    def _relative(cls, v: str) -> str:
+        return package_relative(v)
 
     @model_validator(mode="after")
     def _locators_match_kind(self) -> DocumentProvenance:

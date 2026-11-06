@@ -6,10 +6,12 @@ import shutil
 from pathlib import Path
 
 from tamga.core.device import AccessModel, DeviceKind
+from tamga.core.enums import ResultStatus
+from tamga.core.errors import WarningCode
 from tamga.core.exit_codes import ExitCode
 from tamga.core.search import SearchFilters
 from tamga.platform.build import load_package
-from tamga.platform.check import DEVICE_SPECIFIC, check_package
+from tamga.platform.check import check_package
 from tamga.platform.init import InitOptions, run_init
 from tamga.platform.prompter import ScriptedPrompter
 from tamga.platform.search_service import search_packages
@@ -73,7 +75,7 @@ def test_device_specific_content_is_flagged_in_check_and_search(tmp_path: Path) 
     assert out.exit_code is ExitCode.OK
     report = check_package(root)
     assert report.errors == []
-    [warning] = [i for i in report.issues if i.label == DEVICE_SPECIFIC]
+    [warning] = [i for i in report.issues if i.code is WarningCode.DEVICE_SPECIFIC]
     assert warning.severity == "warning" and "FKX1 only, not FKX2 (defines FKADCCON)" in warning.message
     assert warning.location == "FKX1/FKX2 datasheet Rev. A, PDF s. 2, Bölüm 1, Tablo 5"  # no page labels: PDF page
     notes = report.coverage_details["device_specific"]
@@ -83,9 +85,14 @@ def test_device_specific_content_is_flagged_in_check_and_search(tmp_path: Path) 
     ]
     pkg = load_package(root)
     result = search_packages([pkg], "FKADCCON", SearchFilters(), 5)
-    first = result.envelope.items[0]
-    assert [(n.device, n.applies_to_package) for n in result.device_notes[first.chunk_id]] == [("FKX1", False)]
-    other = search_packages([pkg], "external clock input", SearchFilters(), 5)
-    assert [(n.device, n.applies_to_package) for n in other.device_notes[other.envelope.items[0].chunk_id]] == [
-        ("FKX2", True)
+    env = result.envelope
+    first = env.items[0]
+    assert [(n.device, n.applies_to_package, n.heuristic) for n in first.device_notes] == [("FKX1", False, False)]
+    # a warning code: carried in warnings, the status stays ok
+    assert env.status is ResultStatus.OK
+    assert [(w.code, w.component) for w in env.warnings] == [(WarningCode.DEVICE_SPECIFIC, first.chunk_id)]
+    other = search_packages([pkg], "external clock input", SearchFilters(), 5).envelope
+    assert [(n.device, n.applies_to_package, n.heuristic) for n in other.items[0].device_notes] == [
+        ("FKX2", True, True)
     ]
+    assert other.warnings == []  # content for the package's own device is a note, not a warning

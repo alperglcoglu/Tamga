@@ -7,9 +7,9 @@ top of the fused envelope this module adds:
 * a ``CAPABILITY_MISSING`` warning when a provider runs without the trigram layer;
 * a ``SOURCE_CONFLICT`` warning when a document has several indexed revisions and no
   ``supersedes`` link decides the latest (every such revision is searched);
-* *device notes* per result: statements in a multi-device document (``doc_id`` ``X1/X2``) that
-  restrict the chunk's content to one device, marked when it is not the package's device. They are
-  not envelope warnings yet: no error code describes them (proposal: ``DEVICE_SPECIFIC``);
+* ``device_notes`` on each result: statements in a multi-device document (``doc_id`` ``X1/X2``)
+  that restrict the chunk's content to one device; one for another device than the package's adds a
+  ``DEVICE_SPECIFIC`` warning (a warning code: the status stays ``ok``);
 * *closest candidates* when an identifier query has no result: identity-free partial matches
   first (Core lookup policy), then similar spellings. They are suggestions, never results.
 """
@@ -21,10 +21,10 @@ from dataclasses import dataclass, field
 
 from tamga.core.enums import Profile, ResultStatus
 from tamga.core.envelope import EnvelopeWarning, ResultEnvelope
-from tamga.core.errors import ErrorCode, ToolError
+from tamga.core.errors import ErrorCode, ToolError, WarningCode
 from tamga.core.identifiers import AliasTable, normalize
 from tamga.core.lookup_policy import resolve_register_name
-from tamga.core.search import SearchFilters, SearchResult
+from tamga.core.search import DeviceApplicability, SearchFilters, SearchResult
 from tamga.core.search_fusion import FederatedDocumentIndex
 from tamga.platform.build import Package, open_provider
 from tamga.platform.device_notes import DeviceNote, notes_for
@@ -49,8 +49,6 @@ class SearchOutcome:
     envelope: ResultEnvelope[SearchResult]
     excerpts: dict[str, str] = field(default_factory=dict)
     closest: list[Candidate] = field(default_factory=list)
-    device_notes: dict[str, list[DeviceNote]] = field(default_factory=dict)
-    """Per chunk: statements restricting its content to one device of a multi-device document."""
 
 
 def _closest(
@@ -116,25 +114,43 @@ def search_packages(
         if extra:
             envelope = envelope.model_copy(update={"warnings": [*envelope.warnings, *extra]})
         excerpts: dict[str, str] = {}
-        notes: dict[str, list[DeviceNote]] = {}
         by_id = {prov.provider_id: (pkg, prov) for pkg, prov in providers}
+        items: list[SearchResult] = []
+        device_warnings: list[EnvelopeWarning] = []
         for item in envelope.items:
+            found: list[DeviceNote] = []
             for attribution in item.found_by:
                 pkg, prov = by_id[attribution.provider_id]
                 text = prov.chunk_text(item.chunk_id)
                 if text is not None:
                     excerpts[item.chunk_id] = text
                     found = notes_for(pkg, item.provenance, text)
-                    if found:
-                        notes[item.chunk_id] = found
                     break
+            applicability = [
+                DeviceApplicability(
+                    device=n.device, applies_to_package=n.applies_to_package, heuristic=n.heuristic, excerpt=n.excerpt
+                )
+                for n in found
+            ]
+            items.append(item.model_copy(update={"device_notes": applicability}) if applicability else item)
+            device_warnings += [
+                EnvelopeWarning(
+                    code=WarningCode.DEVICE_SPECIFIC,
+                    message=f"content for {n.device} only, not this package's device: …{n.excerpt[-200:]}",
+                    component=item.chunk_id,
+                )
+                for n in applicability
+                if not n.applies_to_package
+            ]
+        if device_warnings or items != envelope.items:
+            envelope = envelope.model_copy(update={"items": items, "warnings": [*envelope.warnings, *device_warnings]})
         closest: list[Candidate] = []
         has_identifier = any(
             t.kind is not TermKind.WORD for t in split_query(query, selected[0].manifest.package.identifier_rules())
         )
         if not envelope.items and has_identifier:
             closest = _closest(query, [(p, prov) for p, prov in providers if prov.health().available], filters)
-        return SearchOutcome(envelope, excerpts, closest, notes)
+        return SearchOutcome(envelope, excerpts, closest)
     finally:
         for _, prov in providers:
             prov.close()

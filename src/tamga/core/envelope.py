@@ -13,7 +13,7 @@ from pydantic import Field, model_validator
 
 from tamga.core.base import TamgaModel
 from tamga.core.enums import Confidence, Profile, ResultStatus
-from tamga.core.errors import ErrorCode, ToolError
+from tamga.core.errors import ErrorCode, ToolError, WarningCode
 from tamga.core.provenance import Provenance
 
 
@@ -26,9 +26,11 @@ class ProvenancedItem(TamgaModel):
 class EnvelopeWarning(TamgaModel):
     """Non-fatal problem attached to a result (e.g. a search provider that failed)."""
 
-    code: ErrorCode
+    code: ErrorCode | WarningCode = Field(
+        description="An error code reported as non-fatal, or a warning-only code (``WarningCode``)."
+    )
     message: str = Field(min_length=1)
-    component: str | None = Field(default=None, description="e.g. the failing provider id.")
+    component: str | None = Field(default=None, description="e.g. the failing provider id or a chunk id.")
 
 
 ItemT = TypeVar("ItemT", bound=ProvenancedItem)

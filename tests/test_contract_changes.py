@@ -159,3 +159,64 @@ def test_coverage_entry_block_or_reason() -> None:
         CoverageEntry(device_id="D", block="B", unassigned_reason="x", level=CoverageLevel.EXACT)
     with pytest.raises(ValidationError, match="empty string"):
         CoverageEntry(device_id="D", block="", level=CoverageLevel.EXACT)
+
+
+# decision 3 (phase 2 closing): package-relative "/" paths, never absolute ----------------------------
+@pytest.mark.parametrize("raw", ["docs\\ds.pdf", "docs/ds.pdf", "./docs//ds.pdf", "docs\\.\\ds.pdf"])
+def test_paths_are_package_relative_with_slashes(raw: str) -> None:
+    from pathlib import PureWindowsPath
+
+    assert entry(path=raw).model_dump(mode="json")["path"] == "docs/ds.pdf"
+    assert entry(path=PureWindowsPath("docs\\ds.pdf")).model_dump(mode="json")["path"] == "docs/ds.pdf"
+    prov = DocumentProvenance(source_kind=SourceKind.C_HEADER, file=raw.replace("ds.pdf", "x.h"))
+    assert prov.file == "docs/x.h"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "/abs/ds.pdf",
+        "C:\\pkg\\ds.pdf",
+        "c:/pkg/ds.pdf",
+        "\\\\server\\share\\ds.pdf",
+        "../ds.pdf",
+        "docs/../../ds.pdf",
+        "",
+        ".",
+    ],
+)
+def test_absolute_or_escaping_paths_are_rejected(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        entry(path=bad)
+    with pytest.raises(ValidationError):
+        DocumentProvenance(source_kind=SourceKind.C_HEADER, file=bad)
+
+
+# decision 2: DEVICE_SPECIFIC is a warning code ---------------------------------------------------
+def test_device_specific_is_a_warning_code_not_an_error() -> None:
+    from tamga.core.enums import Confidence, Profile, ResultStatus
+    from tamga.core.envelope import EnvelopeWarning, ResultEnvelope
+    from tamga.core.errors import ErrorCode, ToolError, WarningCode
+    from tamga.core.search import SearchResult
+
+    w = EnvelopeWarning(code=WarningCode.DEVICE_SPECIFIC, message="for X1 only", component="c1")
+    env = ResultEnvelope[SearchResult](
+        status=ResultStatus.OK,
+        confidence=Confidence.CITED,
+        profile=Profile.STANDARD,
+        warnings=[w],
+        provenance=[pdf_prov()],
+    )
+    assert env.status is ResultStatus.OK and env.warnings[0].code is WarningCode.DEVICE_SPECIFIC
+    assert "DEVICE_SPECIFIC" not in {c.value for c in ErrorCode}
+    with pytest.raises(ValidationError):
+        ToolError.model_validate({"code": "DEVICE_SPECIFIC", "message": "m", "hint": "h"})
+
+
+# decision 1: search providers are free ids --------------------------------------------------------
+def test_search_provider_enum_is_gone() -> None:
+    import tamga.core.config as config
+
+    assert not hasattr(config, "SearchProviderKind")
+    assert config.SearchConfig().providers is None  # every discovered provider
+    assert config.SearchConfig(providers=["any-plugin"]).providers == ["any-plugin"]

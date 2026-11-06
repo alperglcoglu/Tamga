@@ -7,9 +7,10 @@ Layer: core (the only complete implementation of Phase 1). Steps:
 3. Load each referenced platform package's ``platform.yaml``, check the selected
    device/board exist and that its ``core_api_version`` range accepts this Core.
 4. Check external tools (toolchains, enabled analyzers): presence and version range.
-5. Ask every configured search provider for its ``health()``: the providers are the ones
-   registered in the ``search_providers`` entry point group (Core knows no engine); a missing or
-   unavailable provider is an error, a degraded one (``health().warnings``) a warning.
+5. Search providers: ``search.providers`` ids are checked against the providers registered in
+   the ``search_providers`` entry point group (an unknown id is a config error); without the key
+   every discovered provider is used. Each one's ``health()`` decides: unavailable (or none
+   installed) is an error, degraded (``health().warnings``) a warning. Core names no engine.
 
 Every problem becomes a :class:`ConfigIssue`; :attr:`ConfigReport.exit_code` maps them to
 the CLI exit codes. External effects (PATH lookup, subprocess, search providers) are injectable
@@ -378,22 +379,34 @@ def _check_search(report: ConfigReport, cfg: ProjectConfig, providers_fn: Search
     except Exception as exc:  # a broken plugin must not crash check-config
         report.error(ErrorCode.CAPABILITY_MISSING, f"cannot load search providers: {exc}", "search.providers")
         return
-    for i, kind in enumerate(cfg.search.providers):
-        loc = f"search.providers.{i}"
-        provider = providers.get(kind.value)
-        if provider is None:
-            report.error(ErrorCode.CAPABILITY_MISSING, f"no search provider registered as {kind.value!r}", loc)
-            continue
-        health = provider.health()
+    configured = cfg.search.providers
+    if configured is None:
+        if not providers:
+            report.error(ErrorCode.CAPABILITY_MISSING, "no search provider is installed", "search.providers")
+        selected = [(pid, "search.providers") for pid in sorted(providers)]
+    else:
+        selected = []
+        for i, pid in enumerate(configured):
+            if pid not in providers:
+                known = ", ".join(sorted(providers)) or "none"
+                report.error(
+                    ErrorCode.CONFIG_INVALID,
+                    f"search provider {pid!r} is not registered (registered: {known})",
+                    f"search.providers.{i}",
+                )
+            else:
+                selected.append((pid, f"search.providers.{i}"))
+    for pid, loc in selected:
+        health = providers[pid].health()
         report.search.append(health)
         if not health.available:
             report.error(
                 ErrorCode.CAPABILITY_MISSING,
-                f"search provider {kind.value!r} unavailable: {health.reason or 'no reason given'}",
+                f"search provider {pid!r} unavailable: {health.reason or 'no reason given'}",
                 loc,
             )
         for w in health.warnings:
-            report.warn(ErrorCode.CAPABILITY_MISSING, f"search provider {kind.value!r}: {w}", loc)
+            report.warn(ErrorCode.CAPABILITY_MISSING, f"search provider {pid!r}: {w}", loc)
 
 
 def check_config(

@@ -21,6 +21,7 @@ from tamga.core.config import ProjectConfig
 from tamga.core.config_loader import ConfigReport, Severity, check_config
 from tamga.core.device import AccessModel, DeviceKind
 from tamga.core.enums import ResultStatus, SourceKind
+from tamga.core.errors import WarningCode
 from tamga.core.exit_codes import ExitCode
 from tamga.core.provenance import format_provenance
 from tamga.core.search import SearchFilters
@@ -261,26 +262,14 @@ def search_cmd(
             "envelope": env.model_dump(mode="json"),
             "excerpts": {k: v[:600] for k, v in outcome.excerpts.items()},
             "closest_candidates": [{"name": c.name, "reason": c.reason} for c in outcome.closest],
-            "device_notes": {
-                cid: [
-                    {
-                        "device": n.device,
-                        "applies_to_package": n.applies_to_package,
-                        "kind": n.kind,
-                        "heuristic": n.heuristic,
-                        "excerpt": n.excerpt,
-                    }
-                    for n in notes
-                ]
-                for cid, notes in outcome.device_notes.items()
-            },
         }
         typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         if env.error is not None:
             typer.echo(f"error: {env.error.code.value}: {env.error.message} (hint: {env.error.hint})", err=True)
         for w in env.warnings:
-            typer.echo(f"warning: {w.code.value}: {w.message}")
+            if w.code is not WarningCode.DEVICE_SPECIFIC:  # shown under the result it belongs to
+                typer.echo(f"warning: {w.code.value}: {w.message}")
         for item in env.items:
             kind = f"/{item.match_kind.value}" if item.match_kind else ""
             note = "  [definition first: heuristic]" if item.ranking_notes else ""
@@ -288,7 +277,7 @@ def search_cmd(
             excerpt = " ".join(outcome.excerpts.get(item.chunk_id, "").split())[:200]
             if excerpt:
                 typer.echo(f"   {excerpt}")
-            for n in outcome.device_notes.get(item.chunk_id, []):
+            for n in item.device_notes:
                 level = "note" if n.applies_to_package else "warning"
                 typer.echo(
                     f"   {level}: DEVICE_SPECIFIC: {n.device} only"

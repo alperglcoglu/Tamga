@@ -10,17 +10,17 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_serializer, field_validator, model_validator
 
 from tamga.core.base import TamgaModel
 from tamga.core.device import BoardDefinition, DeviceDefinition
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
 from tamga.core.identifiers import IdentifierRules
-from tamga.core.provenance import Provenance, ToolRunProvenance
+from tamga.core.provenance import Provenance, ToolRunProvenance, package_relative
 
 SHA256_HEX_LEN = 64
 
@@ -99,7 +99,11 @@ class PackageInfo(TamgaModel):
 
 
 class SourceEntry(TamgaModel):
-    """A file of the package; vendor files may stay out of the repo (path + hash suffices)."""
+    """A file of the package; vendor files may stay out of the repo (path + hash suffices).
+
+    ``path`` is relative to the package root and always written with ``/`` (on every OS); it is
+    never absolute and never leaves the package. The file's identity is ``sha256``.
+    """
 
     path: Path
     sha256: str = Field(min_length=SHA256_HEX_LEN, max_length=SHA256_HEX_LEN)
@@ -126,6 +130,19 @@ class SourceEntry(TamgaModel):
             "document that states it. Empty when the link was assumed or written by hand."
         ),
     )
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _relative_path(cls, v: object) -> Path:
+        if isinstance(v, PurePath):
+            v = v.as_posix()
+        if not isinstance(v, str):
+            raise ValueError("path must be a string")
+        return Path(package_relative(v))
+
+    @field_serializer("path")
+    def _posix(self, v: Path) -> str:
+        return v.as_posix()
 
     @field_validator("sha256")
     @classmethod

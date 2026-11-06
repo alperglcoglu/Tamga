@@ -141,6 +141,15 @@ class ProviderAttribution(TamgaModel):
     match_kind: MatchKind | None = None
 
 
+class DeviceApplicability(TamgaModel):
+    """A statement in a multi-device document restricting a chunk's content to one device."""
+
+    device: str = Field(min_length=1)
+    applies_to_package: bool = Field(description="True when ``device`` is one of the searched package's devices.")
+    heuristic: bool = Field(description="True when inferred from the sentence, not an explicit 'only'.")
+    excerpt: str = Field(min_length=1)
+
+
 class SearchResult(ProvenancedItem):
     """A fused, de-duplicated search result."""
 
@@ -158,6 +167,10 @@ class SearchResult(ProvenancedItem):
     )
     source_confidence: Confidence
     ranking_notes: list[RankingNote] = Field(default_factory=list)
+    device_notes: list[DeviceApplicability] = Field(
+        default_factory=list,
+        description="Device restrictions in the chunk; one for another device also adds a DEVICE_SPECIFIC warning.",
+    )
     ranking_confidence: Confidence = Field(
         default=Confidence.EXACT,
         description="'heuristic' when a heuristic (e.g. definition priority) changed the order.",

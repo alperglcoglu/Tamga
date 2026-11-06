@@ -49,7 +49,7 @@ olabilir. Tamga, ajana **deterministik araçlar** sağlar:
 İlk gerçek kullanım: SPI üzerinden erişilen harici bir analog front-end entegresi için platform
 bağımsız C sürücüsü. Sistem aynı sözleşmelerle bellek eşlemeli MCU'ları da destekler.
 
-> **Bu depo şu an Faz 2'dedir.** Faz 1 sözleşmeleri ve `check-config`'i; Faz 2 `platform init /
+> **Faz 2 tamamlandı; sıradaki Faz 3.** Faz 1 sözleşmeleri ve `check-config`'i; Faz 2 `platform init /
 > check / reindex / list`, `search`, kaynak parser'larını (ADI ve CMSIS header, SVD, register_json,
 > PDF) ve SQLite FTS5 arama sağlayıcısını içerir. İlk gerçek paket: `platforms/ad5941/`. Aşağıda
 > her özellik **mevcut** veya **planlanan** olarak işaretlidir; bkz.
@@ -339,9 +339,11 @@ config OK
 `check-config` sırası: YAML → `ProjectConfig` doğrulaması → yolların varlığı → paketlerin
 yüklenmesi, cihaz/board seçimi ve `core_api_version` uyumu → toolchain ve etkin analizörlerin
 varlığı ve sürüm aralığı → arama sağlayıcılarının sağlığı. Core hiçbir arama motorunu doğrudan
-çağırmaz: `search.providers`'taki her kimlik, `tamga.search_providers` entry point grubunda kayıtlı
-sağlayıcıyla eşlenir ve `health()` sonucu kullanılır (kayıtlı değil / kullanılamıyor → hata 3,
-`health().warnings` → uyarı). FTS5 sağlayıcısının sağlığı, SQLite sürümüne bakılarak değil, bellekte
+çağırmaz ve hiçbir sağlayıcıyı adıyla tanımaz: `search.providers` serbest kimlik listesidir ve
+`tamga.search_providers` entry point grubunda kayıtlı sağlayıcılara göre doğrulanır (kayıtlı olmayan
+kimlik → `CONFIG_INVALID`, çıkış 2). Anahtar yoksa keşfedilen tüm sağlayıcılar kullanılır (hiç yoksa
+`CAPABILITY_MISSING`, çıkış 3). Seçilen her sağlayıcının `health()` sonucu kullanılır (kullanılamıyor
+→ hata 3, `health().warnings` → uyarı). Yeni bir sağlayıcı eklemek Core değişikliği gerektirmez. FTS5 sağlayıcısının sağlığı, SQLite sürümüne bakılarak değil, bellekte
 gerçek bir FTS5 sanal tablosu oluşturulup sorgulanarak belirlenir (`tamga.search.fts5_probe`);
 trigram tokenizer yoksa `warnings`'e girer. Config hatası araç hatasından önceliklidir (2 > 3).
 
@@ -464,7 +466,8 @@ gelen `absolute` adresler `device_register` olarak etiketlenir (ADI lehçesi MCU
 `doc_id` birden çok cihaz adlandırıyorsa (`AD5940/AD5941`), parçalardaki kısıtlayıcı ifadeler
 bulunur: açık (`X (AD5940 only)`, `available on AD5940 only`) ve sezgisel (tek bir cihazı özne
 alan cümle: `The AD5941 has three GPIO pins`). Paketin cihazı dışındaki cihaz için olanlar
-aramada her sonucun altında `warning: DEVICE_SPECIFIC`, `platform check`'te uyarı ve
+aramada sonucun `device_notes` alanında ve zarfın `warnings`'inde `DEVICE_SPECIFIC` uyarı kodu
+(`status` ok kalır; CLI'da sonucun altında), `platform check`'te uyarı ve
 `coverage.json` → `device_specific` olarak (parçanın tanımladığı register'larla) görünür. Gerçek
 datasheet'te 10 ifade bulunur; `ADCCON` (`AIN6`, s. 62–63) ve `CLKCON0` (`GPIO5`, s. 132)
 AD5940'a özgü değerler içerdikleri için işaretlenir. Pin tablosundaki cihaz sütunları (s. 19–21)
@@ -696,7 +699,7 @@ Core değişmez. Kod yalnızca **yeni bir dosya biçimi** için yazılır: yeni 
 | Faz | Kapsam | Durum |
 |---|---|---|
 | 1 | Foundation ve sözleşmeler; `check-config` | **mevcut** |
-| 2 | `platform init`, doküman indeksleme, FTS5 arama; ilk paket (SPI harici entegre) | **mevcut** |
+| 2 | `platform init`, doküman indeksleme, FTS5 arama; ilk paket (SPI harici entegre) | **tamamlandı** (kapanış: kabul kriterleri, metrikler ve backlog bu belgede) |
 | 3 | Register, doküman, derleme araçları + ince MCP sunucusu; uçtan uca demo | planlanan |
 | 4 | Hook'lar, skill'ler, kaynak denetimi | planlanan |
 | 5 | Genişletilebilirlik kabul testi: MCU paketi | planlanan |
@@ -710,6 +713,14 @@ Fazı henüz belirlenmemiş planlananlar:
 - **Bellek eşlemeli harici entegreler** (paralel/FMC bus üzerinden erişilen `peripheral_ic` +
   `memory_mapped`): şimdilik doğrulayıcı tarafından "henüz desteklenmiyor, planlanan" mesajıyla
   reddedilir.
+
+Backlog (Faz 2 kapanışında belirlenen):
+
+| Konu | Ayrıntı | Hedef |
+|---|---|---|
+| Doğal dil sorgusundaki büyük harfli kelimeler identifier katmanını tetikliyor | Gerçek AD5941 datasheet'inde `Data FIFO Word Format` sorgusu: beklenen bölüm PDF s. 92 (yer imi); şu anki ilk 5 sonuç basılı s. 106, 104, (kapak), 4 (`normalized_identifier`) ve 91 (`partial_identifier`) — `FIFO` bir identifier'la eşleşip BM25 sonuçlarının önüne geçiyor. Bölüm setindeki 13 kaçırmanın çoğu bu. Regresyon testi düzeltmeyle birlikte eklenecek (doğru davranışı bekleyen test şimdi kırmızı kalırdı; skip/xfail kullanılmaz). | Faz 3 |
+| Pin fonksiyon tablosundaki cihaz sütunları | Datasheet s. 19–21, `Table 7. Pin Function Descriptions`: `AD5940` / `AD5941` sütunları bir pinin hangi pakette olduğunu söyler; şu an okunmuyor, o sayfalar `DEVICE_SPECIFIC` uyarısı almıyor. | planlanan |
+| Header yorumu ↔ datasheet cihaz uygunluğu çelişkileri | `ad5940.h` satır 4004–4007: `AGPIO_Pin3`–`AGPIO_Pin6` için "only available on AD5941"; datasheet s. 122: "The AD5941 has three GPIO pins, GPIO0-GPIO2", s. 132: "GPIO5 is available on AD5940 only". Bu makrolar register değil kütüphane sabiti olduğu için `SOURCE_CONFLICT` üretmiyor. Header yorumlarındaki cihaz kısıtları çıkarılıp datasheet'teki ifadelerle karşılaştırılmalı. | planlanan |
 
 Faz 2'de **mevcut** olanlar: `platform init/check/reindex/list`, `search`; ADI ve CMSIS header,
 SVD, register_json ve PDF parser'ları; pypdfium2/pypdf backend'leri; FTS5 sağlayıcısı;
@@ -803,18 +814,18 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | 3 | `SourceEntry.supersedes_provenance: Provenance \| None` | yalnızca `supersedes` varken; `tool_run` kökenli olamaz; kullanıcı onayı `user_input`, varsayım boş | init + yeniden init'te korunur — `test_supersedes_provenance_rules`, `test_previous_revision_decision_is_kept` |
 | 4 | `DeviceDefinition.name: Sourced[str] \| None` | düz metin reddedilir | `--device-name` / soru → `user_input` — `test_device_name_is_sourced` |
 | 5 | `SourceKind.PDF_USER_GUIDE` (`user guide` etiketi) | `pdf_identity` *user guide*'ı bu türe eşler | `test_user_guide_kind`, `test_kind_from_title_is_certain` |
-| 6 | `probe_fts5` → `tamga.search.fts5_probe`; config yükleyici kayıtlı `SearchProvider`'ların `health()`'ini kullanır | `core.registry.discover_search_providers()` (entry point `tamga.search_providers`); trigram uyarısı için `ProviderHealth.warnings` eklendi | `test_config.py` sağlayıcı enjeksiyonu, `test_core_has_no_fts5_specific_code`, `test_config_loader_no_longer_offers_an_fts5_probe` |
+| 6 | `probe_fts5` → `tamga.search.fts5_probe`; config yükleyici kayıtlı `SearchProvider`'ların `health()`'ini kullanır | `core.registry.discover_search_providers()` (entry point `tamga.search_providers`); trigram uyarısı için `ProviderHealth.warnings` eklendi | `test_config.py` sağlayıcı enjeksiyonu, `test_config_loader_no_longer_offers_an_fts5_probe` |
+| 6b | `SearchProviderKind` kaldırıldı; `search.providers: list[str] \| None` | serbest kimlik, yükleme sırasında kayıtlı entry point'lere göre doğrulanır; varsayılan: keşfedilen tümü; Core'da "fts5" hiç geçmez | `test_unregistered_search_provider_id_is_a_config_error`, `test_without_providers_key_every_discovered_provider_is_checked`, `test_search_provider_ids_are_validated`, `test_core_never_names_a_search_engine` (istisnasız) |
+| 8 | `WarningCode.DEVICE_SPECIFIC` (hata değil uyarı kodu) + `SearchResult.device_notes` (`DeviceApplicability`) | `EnvelopeWarning.code: ErrorCode \| WarningCode`; `ToolError` uyarı kodu taşıyamaz; uyarı zarfın `warnings`'inde, `status` ok kalır; paketin kendi cihazına ait kısıt yalnızca not | `search_service`, `check.py` — `test_device_specific_is_a_warning_code_not_an_error`, `test_device_specific_content_is_flagged_in_check_and_search` |
+| 9 | Yollar `platform.yaml` ve provenance'ta pakete göreli, `/` ayırıcılı, asla mutlak; dosya kimliği hash | `core.provenance.package_relative`: `\` → `/`, mutlak yol (`/x`, `C:\x`, `\\sunucu`) ve `..` reddedilir; `SourceEntry.path` her OS'ta `/` ile serileşir; `DocumentProvenance.file` aynı kurala uyar. Önerimden farkı: öneri yalnızca `SourceEntry.path` serileşmesiydi; karar mutlak yol ve paket dışına çıkmayı da yasaklıyor ve provenance'ı kapsıyor. Dosya kimliği `SourceEntry.sha256` (ve provenance'taki `source_hash`); `source_hash` provenance'ta zorunlu yapılmadı (elle yazılan provenance'lar için), conformance dosya hash'ini manifestle karşılaştırır | `manifest_io.portable_paths` kaldırıldı — `test_paths_are_package_relative_with_slashes`, `test_absolute_or_escaping_paths_are_rejected`, `test_manifest_source_paths_are_written_with_forward_slashes` |
 | 7 | `CoverageEntry.block: str \| None` + `unassigned_reason` | blok boşsa neden zorunlu, blok doluysa neden yasak, boş dizgi blok yasak | `check.py` (`DOCUMENT_ONLY`, `NO_BLOCK_IN_SOURCE`) — `test_coverage_entry_block_or_reason`, `test_cited_only_entry_explains_its_missing_block` |
 
-Core'da FTS5 artık yalnızca yapılandırılabilir sağlayıcı kimliği olarak geçer
-(`SearchProviderKind.FTS5 = "fts5"` ve varsayılanı); motor mantığı, `sqlite3` importu yoktur.
+Core hiçbir arama motorunu adıyla anmaz ("fts5" dizgesi Core'da geçmez); motor mantığı ve
+`sqlite3` importu da yoktur.
 
-### Açık kalanlar: onay bekleyen öneriler
+### Açık kalanlar
 
-| # | Öneri | Gerekçe | Şu anki geçici çözüm |
-|---|---|---|---|
-| 8 | `ErrorCode.DEVICE_SPECIFIC` (+ `SearchResult.device_notes`) | Birden çok cihazı kapsayan dokümanda başka cihaza özgü içerik (`AIN6 (AD5940 only)`) zarf uyarısı olarak taşınmalı; mevcut kodların hiçbiri bunu anlatmıyor | Notlar uygulama katmanında: `SearchOutcome.device_notes`, CLI `warning: DEVICE_SPECIFIC` satırı, JSON `device_notes`; `platform check` uyarısı ve `coverage.json` `device_specific` |
-| 9 | `SourceEntry.path`'in her işletim sisteminde `/` ile serileşmesi ve okunurken `\` kabulü | Windows'ta yazılan `platform.yaml` Linux'ta bulunamıyordu | `manifest_io.portable_paths` yazarken düzeltir; repodaki manifestler testle denetlenir |
+Şu anda onay bekleyen öneri yoktur.
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
 

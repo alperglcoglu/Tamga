@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from tamga.core.device import AccessModel, DeviceDefinition
-from tamga.core.errors import ErrorCode
+from tamga.core.errors import ErrorCode, WarningCode
 from tamga.core.platform_package import CoverageEntry, CoverageLevel, CoverageReport
 from tamga.core.provenance import DerivedProvenance, DocumentProvenance, Provenance, format_provenance
 from tamga.core.search import SearchFilters
@@ -49,7 +49,6 @@ from tamga.platform.registries import Registries, default_registries
 from tamga.search.fts5 import Fts5SearchProvider
 from tamga.sources.documents.text import Vocabulary
 
-DEVICE_SPECIFIC = "DEVICE_SPECIFIC"
 NO_BLOCK_IN_SOURCE = "the structural source assigns this register to no block"
 DOCUMENT_ONLY = "defined only in a document; no structural source names it, so its block is unknown"
 
@@ -59,17 +58,14 @@ class CheckIssue:
     """One conformance finding."""
 
     severity: str
-    code: ErrorCode | None
+    code: ErrorCode | WarningCode
     message: str
     location: str = ""
-    label: str | None = None
-    """Shown instead of the code for findings no error code describes (e.g. ``DEVICE_SPECIFIC``)."""
 
     def render(self) -> str:
         """Single-line form."""
         loc = f" [{self.location}]" if self.location else ""
-        name = self.label or (self.code.value if self.code is not None else "NOTE")
-        return f"{self.severity}: {name}{loc}: {self.message}"
+        return f"{self.severity}: {self.code.value}{loc}: {self.message}"
 
 
 @dataclass
@@ -98,7 +94,7 @@ class CheckReport:
 
     def codes(self) -> set[ErrorCode]:
         """Error codes of all errors."""
-        return {i.code for i in self.errors if i.code is not None}
+        return {i.code for i in self.errors if isinstance(i.code, ErrorCode)}
 
 
 def _roots(p: Provenance) -> list[DocumentProvenance]:
@@ -324,11 +320,10 @@ def check_package(root: Path, registries: Registries | None = None) -> CheckRepo
         report.issues.append(
             CheckIssue(
                 "warning",
-                None,
+                WarningCode.DEVICE_SPECIFIC,
                 f"content for {n['device']} only, not {', '.join(package_devices(pkg))}{regs}: "
                 f"…{str(n['excerpt'])[-160:]}",
                 str(n["citation"]).strip("[]"),
-                label=DEVICE_SPECIFIC,
             )
         )
     report.coverage = coverage

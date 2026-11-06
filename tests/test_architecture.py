@@ -44,23 +44,15 @@ def test_core_does_not_import_concrete_layers() -> None:
     assert offenders == []
 
 
-def test_core_has_no_fts5_specific_code() -> None:
-    """Core names FTS5 only as a configurable provider id (``SearchProviderKind``), never as logic."""
+def test_core_never_names_a_search_engine() -> None:
+    """No line of Core mentions FTS5 (any case), without exception: providers are plug-ins."""
     offenders = [
         f"{p.name}:{i}"
         for p in CORE.rglob("*.py")
         for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1)
-        if "FTS5" in line.upper() and p.name != "config.py"
+        if "fts5" in line.lower()
     ]
     assert offenders == []
-    config_lines = [
-        ln.strip() for ln in (CORE / "config.py").read_text(encoding="utf-8").splitlines() if "FTS5" in ln.upper()
-    ]
-    assert config_lines == [
-        '"""Search providers that may be configured (only FTS5 in the current phases)."""',
-        'FTS5 = "fts5"',
-        "providers: list[SearchProviderKind] = Field(default_factory=lambda: [SearchProviderKind.FTS5], min_length=1)",
-    ]
     for p in CORE.rglob("*.py"):
         assert "sqlite3" not in _imports(p), p.name
 

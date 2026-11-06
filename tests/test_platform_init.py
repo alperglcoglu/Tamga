@@ -294,9 +294,20 @@ def test_package_readme_is_a_note_not_a_source(tmp_path: Path) -> None:
     assert sorted(out.report.unrecognized) == ["docs/README.md", "docs/notes.txt"]
 
 
-def test_manifest_source_paths_are_written_with_forward_slashes() -> None:
+def test_manifest_source_paths_are_written_with_forward_slashes(tmp_path: Path) -> None:
     """A platform.yaml written on Windows must not contain ``docs\\x.pdf`` (seen in a real package)."""
-    from tamga.platform.manifest_io import portable_paths
+    from pathlib import PureWindowsPath
 
-    data = {"sources": [{"path": "docs\\ad\\x.pdf"}, {"path": "headers/x.h"}], "package": {"id": "p"}}
-    assert portable_paths(data)["sources"] == [{"path": "docs/ad/x.pdf"}, {"path": "headers/x.h"}]
+    from tamga.platform.manifest_io import write_manifest
+
+    root = write_fake_package(tmp_path / "pkg", with_rev_a=False, with_app_note=False)
+    out = run_init(InitOptions(root, True, **OPTS), NonInteractivePrompter())  # type: ignore[arg-type]
+    assert out.manifest is not None
+    data = out.manifest.model_dump(mode="json")
+    for i, src in enumerate(data["sources"]):  # as a Windows machine would hand them over
+        win = src["path"].replace("/", "\\")
+        data["sources"][i]["path"] = win if i % 2 else PureWindowsPath(win)
+    manifest = type(out.manifest).model_validate(data)
+    text = write_manifest(root, manifest, []).read_text(encoding="utf-8")
+    paths = [s["path"] for s in yaml.safe_load(text)["sources"]]
+    assert sorted(paths) == ["docs/fake_ds_revB.pdf", "headers/fake_afe.h"]
