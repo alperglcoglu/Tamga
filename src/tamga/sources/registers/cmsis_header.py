@@ -38,7 +38,6 @@ from tamga.core.registers import (
 from tamga.core.structured_log import log_source_access
 from tamga.sources.registers.adi_header import read_text
 from tamga.sources.registers.c_macros import Macro, eval_int, scan_macros
-from tamga.sources.registers.hints import SourceHints
 
 _STRUCT = re.compile(r"typedef\s+struct\s*\{(?P<body>.*?)\}\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)_TypeDef\s*;", re.S)
 _MEMBER = re.compile(
@@ -134,10 +133,6 @@ class CmsisHeaderParser:
             return 0.9
         return 0.4 if structs else 0.0
 
-    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
-        """Registers of ``path`` with ``file:line`` provenance."""
-        return self.parse_with_hints(path, context)[0]
-
     def _prov(self, context: ParseContext, first: int, last: int | None = None) -> DocumentProvenance:
         return DocumentProvenance(
             source_kind=SourceKind.C_HEADER,
@@ -146,8 +141,8 @@ class CmsisHeaderParser:
             lines=LineRange(start=first, end=last or first),
         )
 
-    def parse_with_hints(self, path: Path, context: ParseContext) -> tuple[RegisterParseResult, SourceHints]:
-        """Parse types, instances, base addresses and fields."""
+    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
+        """Parse types, instances (blocks), base addresses and fields."""
         text = read_text(path)
         if text is None:
             raise ValueError(f"{context.relative_path}: not a text file")
@@ -273,12 +268,11 @@ class CmsisHeaderParser:
                         context,
                     )
                 )
-        result = RegisterParseResult(
-            registers=registers, unrecognized=unrecognized, detected_sub_format=SourceSubFormat.CMSIS
-        )
         # Instance names (TIM2_) are not vendor prefixes: stripping them would make "CR1" equal to
         # every instance's CR1. No prefix is proposed for this dialect.
-        return result, SourceHints(blocks=blocks)
+        return RegisterParseResult(
+            registers=registers, unrecognized=unrecognized, detected_sub_format=SourceSubFormat.CMSIS, blocks=blocks
+        )
 
     def _register(
         self,

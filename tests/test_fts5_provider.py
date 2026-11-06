@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from tamga.core.config_loader import Fts5Probe
 from tamga.core.documents import DocumentChunk, make_chunk_id
 from tamga.core.enums import MatchKind, MatchTier, ResultStatus, SourceKind
 from tamga.core.errors import ErrorCode
@@ -24,6 +23,7 @@ from tamga.core.search import (
 )
 from tamga.core.search_fusion import FederatedDocumentIndex
 from tamga.search.fts5 import TRIGRAM_DISABLED_WARNING, Fts5SearchProvider
+from tamga.search.fts5_probe import Fts5Probe
 from tamga.search.revisions import RevisionIndex
 
 RULES = IdentifierRules(vendor_prefixes=("FKREG_",))
@@ -206,6 +206,7 @@ def test_without_trigram_partial_layer_is_disabled_with_warning() -> None:
     p = provider(probe=lambda: Fts5Probe(True, False, "3.x"))
     p.upsert(CHUNKS)
     assert not p.partial_enabled and p.warnings() == [TRIGRAM_DISABLED_WARNING]
+    assert p.health() == ProviderHealth(provider_id="fts5", available=True, warnings=[TRIGRAM_DISABLED_WARNING])
     assert p.search("CTRL0", SearchFilters(), 10)[0].match_tier is MatchTier.NORMALIZED_IDENTIFIER
     # the partial match of FKCH_STATUS is off; the word still matches as plain text
     assert [h.match_tier for h in p.search("STATUS", SearchFilters(), 10)] == [MatchTier.LEXICAL]

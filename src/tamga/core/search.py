@@ -2,7 +2,7 @@
 
 Layer: core (document side). :class:`DocumentIndex` is the only search interface Core,
 tools and agents see. Nothing provider-specific (tables, tokenizers, query syntax, score
-scales) appears here. Concrete providers (SQLite FTS5 in Phase 2, embeddings later) live in
+scales) appears here. Concrete providers (a full-text engine, embeddings later) live in
 ``tamga.search`` and are discovered through :mod:`tamga.core.registry`.
 """
 
@@ -79,6 +79,9 @@ class ProviderHealth(TamgaModel):
     provider_id: str
     available: bool
     reason: str | None = None
+    warnings: list[str] = Field(
+        default_factory=list, description="Degradations of an available provider (e.g. a disabled search layer)."
+    )
 
 
 class UpsertReport(TamgaModel):
@@ -94,7 +97,7 @@ class SearchProvider(Protocol):
 
     @property
     def provider_id(self) -> str:
-        """Stable provider id, e.g. ``fts5``."""
+        """Stable provider id (also its entry point name)."""
         ...
 
     def capabilities(self) -> frozenset[ProviderCapability]:

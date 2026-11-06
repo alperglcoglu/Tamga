@@ -26,7 +26,7 @@ from tamga.core.device import AccessModel, CommandCode, DeviceBlock
 from tamga.core.enums import SourceKind, SourceSubFormat
 from tamga.core.errors import ErrorCode, ToolError
 from tamga.core.identifiers import IdentifierAlias
-from tamga.core.parsers import ParseContext, RegisterParseResult, UnrecognizedContent
+from tamga.core.parsers import ParseContext, PrefixCandidate, RegisterParseResult, UnrecognizedContent
 from tamga.core.platform_package import PlatformManifest, SourceEntry
 from tamga.core.registers import AddressKind, RegisterAddress, RegisterDefinition
 from tamga.core.search import SearchProvider
@@ -35,7 +35,6 @@ from tamga.platform.registries import Registries
 from tamga.search.fts5 import Fts5SearchProvider
 from tamga.search.revisions import RevisionIndex
 from tamga.sources.registers.database import MergedRegisterDatabase
-from tamga.sources.registers.hints import HintingRegisterParser, SourceHints
 
 _SUB_FORMAT_PARSER = {
     SourceSubFormat.ADI_BITP_BITM: "c_header.adi_bitp_bitm",
@@ -112,33 +111,37 @@ class RegisterBuild:
     """Register database of a package plus what each source contributed."""
 
     database: MergedRegisterDatabase
-    hints: dict[str, SourceHints] = field(default_factory=dict)
+    results: dict[str, RegisterParseResult] = field(default_factory=dict)
     unrecognized: dict[str, list[UnrecognizedContent]] = field(default_factory=dict)
     problems: list[SourceProblem] = field(default_factory=list)
 
     def blocks(self) -> list[DeviceBlock]:
         """Blocks reported by the sources (first provenance wins, unique names)."""
         seen: dict[str, DeviceBlock] = {}
-        for h in self.hints.values():
-            for b in h.blocks:
+        for r in self.results.values():
+            for b in r.blocks:
                 seen.setdefault(b.name, b)
         return list(seen.values())
 
     def command_codes(self) -> list[CommandCode]:
         """Bus command codes reported by the sources."""
         out: dict[str, CommandCode] = {}
-        for h in self.hints.values():
-            for c in h.command_codes:
+        for r in self.results.values():
+            for c in r.command_codes:
                 out.setdefault(c.name, c)
         return list(out.values())
 
     def aliases(self) -> list[IdentifierAlias]:
         """Source-defined aliases."""
-        return [a for h in self.hints.values() for a in h.aliases]
+        return [a for r in self.results.values() for a in r.aliases]
 
-    def vendor_prefixes(self) -> list[str]:
-        """Vendor prefixes proposed by the sources."""
-        return sorted({p for h in self.hints.values() for p in h.vendor_prefixes})
+    def prefix_candidates(self) -> list[PrefixCandidate]:
+        """Naming prefixes proposed by the sources (first provenance per prefix); never applied by itself."""
+        out: dict[str, PrefixCandidate] = {}
+        for r in self.results.values():
+            for p in r.prefix_candidates:
+                out.setdefault(p.prefix, p)
+        return [out[k] for k in sorted(out)]
 
 
 def source_device(pkg: Package, src: SourceEntry) -> str:
@@ -195,20 +198,18 @@ def build_register_database(pkg: Package, registries: Registries) -> RegisterBui
             relative_path=rel,
             doc_id=src.doc_id,
             revision=src.revision,
+            source_kind=src.kind,
         )
         try:
-            if isinstance(parser, HintingRegisterParser):
-                result, hints = parser.parse_with_hints(path, ctx)
-            else:
-                result, hints = parser.parse(path, ctx), SourceHints()
+            result = parser.parse(path, ctx)
         except (ValueError, OSError) as exc:
             build.problems.append(SourceProblem(rel, ErrorCode.PACKAGE_INVALID, str(exc)))
             continue
         assert isinstance(result, RegisterParseResult)
         access = device.access_model.value if device is not None else AccessModel.MEMORY_MAPPED
         registers = [_relabel(r, access) for r in result.registers]
-        db.add_source(pkg.id, src, registers, hints.aliases, [b.name for b in hints.blocks])
-        build.hints[rel] = hints
+        db.add_source(pkg.id, src, registers, result.aliases, [b.name for b in result.blocks])
+        build.results[rel] = result
         build.unrecognized[rel] = list(result.unrecognized)
     return build
 
@@ -290,14 +291,16 @@ def index_documents(
             relative_path=rel,
             doc_id=src.doc_id or Path(rel).stem,
             revision=src.revision,
+            source_kind=src.kind,
         )
         try:
             result = parser.parse(path, vocab, ctx)
         except Exception as exc:  # a broken PDF must not abort the other documents
             report.problems.append(SourceProblem(rel, ErrorCode.PACKAGE_INVALID, f"cannot parse {rel}: {exc}"))
             continue
-        chunks = [c.model_copy(update={"doc_kind": src.kind}) for c in result.chunks]
-        provider.delete_by_source_hash(digest) if force else None
+        chunks = result.chunks
+        if force:
+            provider.delete_by_source_hash(digest)  # chunk boundaries may differ after a parser change
         provider.upsert(chunks)
         report.indexed.append(rel)
         report.chunks += len(chunks)

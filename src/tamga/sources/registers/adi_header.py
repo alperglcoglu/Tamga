@@ -5,13 +5,13 @@ Layer: sources/registers. The naming patterns were taken from the AD5940/AD5941 
 
 | Macro | Meaning |
 |---|---|
-| banner comment with a single upper-case word (``AFE``) | block (register group) name |
+| banner comment with a single upper-case word (``AFE``) | block name; ``REG_<BLOCK>_`` is a prefix *proposal* |
 | ``REG_<BLOCK>_<REG>  0x...`` | register address |
 | ``REG_<BLOCK>_<REG>_RESET  0x...`` (or ``RSTVAL_<BLOCK>_<REG>``) | reset value of ``<REG>`` |
 | ``BITP_<BLOCK>_<REG>_<FIELD>  n`` | bit position of a field |
 | ``BITM_<BLOCK>_<REG>_<FIELD>  0x...`` or ``(_ADI_MSK_3(0x..., 0x...U, type))`` | bit mask of a field |
 | ``ENUM_<BLOCK>_<REG>_<NAME>`` with comment ``FIELD: text`` | named (in-place) value of ``FIELD`` |
-| ``SPICMD_<NAME>  0x..`` | SPI command code (reported as a hint, not a register) |
+| ``SPICMD_<NAME>  0x..`` | SPI command code (``RegisterParseResult.command_codes``, not a register) |
 
 TODO(verify): the patterns were derived from one vendor header (ad5940lib, library version
 0.2.1). ``<REG>`` is the longest known register name that prefixes the macro remainder; a block
@@ -34,7 +34,7 @@ from pathlib import Path
 
 from tamga.core.device import CommandCode, DeviceBlock
 from tamga.core.enums import SourceKind, SourceSubFormat
-from tamga.core.parsers import ParseContext, RegisterParseResult, UnrecognizedContent
+from tamga.core.parsers import ParseContext, PrefixCandidate, RegisterParseResult, UnrecognizedContent
 from tamga.core.provenance import DerivedProvenance, DocumentProvenance, LineRange, Provenance, Sourced
 from tamga.core.registers import (
     AddressKind,
@@ -45,7 +45,6 @@ from tamga.core.registers import (
 )
 from tamga.core.structured_log import log_source_access
 from tamga.sources.registers.c_macros import Macro, eval_int, scan_banners, scan_macros
-from tamga.sources.registers.hints import SourceHints
 
 _ADI_MSK = re.compile(r"_ADI_MSK_3\s*\(\s*([^,()]+?)\s*,")
 _BLOCK_TITLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -120,10 +119,6 @@ class AdiBitpBitmHeaderParser:
             return 0.6
         return 0.3 if regs else 0.0
 
-    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
-        """Registers of ``path`` with ``file:line`` provenance."""
-        return self.parse_with_hints(path, context)[0]
-
     def _prov(self, context: ParseContext, first: int, last: int) -> DocumentProvenance:
         return DocumentProvenance(
             source_kind=SourceKind.C_HEADER,
@@ -132,8 +127,8 @@ class AdiBitpBitmHeaderParser:
             lines=LineRange(start=first, end=last),
         )
 
-    def parse_with_hints(self, path: Path, context: ParseContext) -> tuple[RegisterParseResult, SourceHints]:
-        """Parse registers, fields, reset values, blocks and SPI command codes."""
+    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
+        """Registers, fields, reset values, blocks, SPI command codes and prefix proposals."""
         text = read_text(path)
         if text is None:
             raise ValueError(f"{context.relative_path}: not a text file")
@@ -247,25 +242,31 @@ class AdiBitpBitmHeaderParser:
             unrecognized.append(_unrecognized(m, "macro does not follow the REG_/BITP_/BITM_/ENUM_ patterns"))
 
         registers = [self._register(r, context, unrecognized) for r in regs.values()]
-        hints = SourceHints(
-            vendor_prefixes=[f"REG_{b}_" for b in sorted(names_by_block)],
+
+        def first_reg(b: str) -> Macro:
+            return min((regs[(b, n)].macro for n in names_by_block[b]), key=lambda m: m.line)
+
+        return RegisterParseResult(
+            registers=registers,
+            unrecognized=unrecognized,
+            detected_sub_format=SourceSubFormat.ADI_BITP_BITM,
+            prefix_candidates=[
+                PrefixCandidate(
+                    prefix=f"REG_{b}_", provenance=self._prov(context, first_reg(b).line, first_reg(b).line)
+                )
+                for b in sorted(names_by_block)
+            ],
             blocks=[
                 DeviceBlock(
                     name=b,
                     provenance=self._prov(context, banners[b].line, banners[b].line)
                     if b in banners
-                    else self._prov(
-                        context, regs[(b, names_by_block[b][0])].macro.line, regs[(b, names_by_block[b][0])].macro.line
-                    ),
+                    else self._prov(context, first_reg(b).line, first_reg(b).line),
                 )
                 for b in sorted(names_by_block)
             ],
             command_codes=commands,
         )
-        result = RegisterParseResult(
-            registers=registers, unrecognized=unrecognized, detected_sub_format=SourceSubFormat.ADI_BITP_BITM
-        )
-        return result, hints
 
     def _register(
         self, reg: _Reg, context: ParseContext, unrecognized: list[UnrecognizedContent]

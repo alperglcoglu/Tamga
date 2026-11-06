@@ -12,14 +12,15 @@ from tamga.cli import app
 from tamga.constants import CONFIG_FILENAME
 from tamga.core import config_loader
 from tamga.core.exit_codes import ExitCode
-from tests.factories import fts5_ok, project_config, write_project
+from tamga.core.search import ProviderHealth
+from tests.factories import project_config, search_ok, search_with, write_project
 
 runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
 def _capable_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config_loader, "probe_fts5", fts5_ok)
+    monkeypatch.setattr(config_loader, "discover_search_providers", search_ok)
 
 
 def _host_toolchain() -> list[dict[str, str]]:
@@ -69,9 +70,8 @@ def test_check_config_missing_tool(tmp_path: Path) -> None:
 
 
 def test_check_config_without_fts5(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        config_loader, "probe_fts5", lambda: config_loader.Fts5Probe(False, False, "0.0.0", "no such module: fts5")
-    )
+    health = ProviderHealth(provider_id="fts5", available=False, reason="no such module: fts5")
+    monkeypatch.setattr(config_loader, "discover_search_providers", search_with(health))
     cfg = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
     result = runner.invoke(app, ["check-config", str(cfg)])
     assert result.exit_code == ExitCode.EXTERNAL_TOOL_MISSING

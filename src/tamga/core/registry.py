@@ -24,6 +24,7 @@ from tamga.constants import (
 )
 from tamga.core.enums import SourceKind
 from tamga.core.parsers import DocumentParser, RegisterSourceParser
+from tamga.core.search import SearchProvider
 
 
 class _Scorable(Protocol):
@@ -136,6 +137,18 @@ def register_parser_registry() -> PluginRegistry[RegisterSourceParser]:
 def document_parser_registry() -> PluginRegistry[DocumentParser]:
     """Empty registry for document parsers (PDF document kinds only)."""
     return PluginRegistry[DocumentParser](ENTRY_POINT_DOCUMENT_PARSERS, DocumentParser, _kinds_check(want_pdf=True))
+
+
+def search_provider_registry() -> PluginRegistry[SearchProvider]:
+    """Empty registry for search providers; an entry point must build a provider without arguments."""
+    return PluginRegistry[SearchProvider](ENTRY_POINT_SEARCH_PROVIDERS, SearchProvider)
+
+
+def discover_search_providers() -> dict[str, SearchProvider]:
+    """Installed search providers by entry point name (used for capability checks)."""
+    reg = search_provider_registry()
+    reg.discover_entry_points()
+    return dict(zip(reg.ids(), reg.all(), strict=True))
 
 
 SEARCH_PROVIDER_GROUP = ENTRY_POINT_SEARCH_PROVIDERS

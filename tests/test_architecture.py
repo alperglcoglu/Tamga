@@ -44,15 +44,25 @@ def test_core_does_not_import_concrete_layers() -> None:
     assert offenders == []
 
 
-def test_core_has_no_new_fts5_specific_code() -> None:
-    """FTS5 appears in Core only where phase 1 put it (config enum, check-config probe, docstrings)."""
-    allowed = {"config.py", "config_loader.py", "search.py", "exit_codes.py"}
+def test_core_has_no_fts5_specific_code() -> None:
+    """Core names FTS5 only as a configurable provider id (``SearchProviderKind``), never as logic."""
     offenders = [
-        p.name for p in CORE.rglob("*.py") if "FTS5" in p.read_text(encoding="utf-8").upper() and p.name not in allowed
+        f"{p.name}:{i}"
+        for p in CORE.rglob("*.py")
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1)
+        if "FTS5" in line.upper() and p.name != "config.py"
     ]
     assert offenders == []
-    search_py = (CORE / "search.py").read_text(encoding="utf-8").upper()
-    assert search_py.count("FTS5") == 2  # two docstring pointers (module, provider_id example), no code
+    config_lines = [
+        ln.strip() for ln in (CORE / "config.py").read_text(encoding="utf-8").splitlines() if "FTS5" in ln.upper()
+    ]
+    assert config_lines == [
+        '"""Search providers that may be configured (only FTS5 in the current phases)."""',
+        'FTS5 = "fts5"',
+        "providers: list[SearchProviderKind] = Field(default_factory=lambda: [SearchProviderKind.FTS5], min_length=1)",
+    ]
+    for p in CORE.rglob("*.py"):
+        assert "sqlite3" not in _imports(p), p.name
 
 
 def test_core_mentions_no_concrete_device() -> None:

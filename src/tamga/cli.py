@@ -57,11 +57,10 @@ def _print_report(report: ConfigReport) -> None:
     for tool in report.tools:
         state = "ok" if tool.ok and tool.resolved else ("missing" if tool.resolved is None else "mismatch")
         typer.echo(f"tool {tool.name}: {state} ({tool.resolved or tool.executable}, version {tool.version or '?'})")
-    if report.fts5 is not None:
-        typer.echo(
-            f"sqlite {report.fts5.sqlite_version}: fts5={'yes' if report.fts5.fts5 else 'no'}, "
-            f"trigram={'yes' if report.fts5.trigram else 'no'}"
-        )
+    for health in report.search:
+        state = "available" if health.available else f"unavailable ({health.reason})"
+        degraded = f", {len(health.warnings)} warning(s)" if health.warnings else ""
+        typer.echo(f"search provider {health.provider_id}: {state}{degraded}")
 
 
 @app.command("check-config")

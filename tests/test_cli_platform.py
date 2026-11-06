@@ -32,6 +32,7 @@ def test_init_check_reindex_search_end_to_end(tmp_path: Path) -> None:
     assert "warning: unrecognized file docs/notes.txt" in result.output
     assert "assumption: FAKE-DS-0042 has revisions A, B" in result.output
     assert "proposal: bus_protocol.max_clock_hz = 16000000" in result.output
+    assert "proposal: vendor_prefixes = REG_FKAFE_, REG_FKGPIO_" in result.output
     assert "coverage: exact=7 cited_only=1 none=0" in result.output
     assert (root / PLATFORM_MANIFEST_FILENAME).is_file()
 
@@ -42,12 +43,14 @@ def test_init_check_reindex_search_end_to_end(tmp_path: Path) -> None:
     assert reindex.exit_code == ExitCode.OK
     assert "indexed 0 document(s) (0 chunks), unchanged 3" in reindex.output
 
-    search = runner.invoke(app, ["search", "REG_FKAFE_FKAFECON", "--platforms-dir", str(tmp_path)])
+    search = runner.invoke(app, ["search", "FKAFECON", "--platforms-dir", str(tmp_path)])
     assert search.exit_code == ExitCode.OK
     first = search.output.splitlines()[0]
-    assert (
-        first == "1. [normalized_identifier/prefix_stripped] [FAKE-DS-0042 datasheet Rev. B, s. 7, Bölüm 6.2, Tablo 11]"
-    )
+    assert first == "1. [exact_identifier/exact] [FAKE-DS-0042 datasheet Rev. B, s. 7, Bölüm 6.2, Tablo 11]"
+    # unconfirmed prefixes are not rules: the prefixed spelling is no normalized match of FKAFECON
+    prefixed = runner.invoke(app, ["search", "REG_FKAFE_FKAFECON", "--platforms-dir", str(tmp_path), "--json"])
+    tiers = {i["match_tier"] for i in json.loads(prefixed.output)["envelope"]["items"]}
+    assert tiers == {"partial_identifier"}
 
     as_json = runner.invoke(app, ["search", "FKAFECOM", "--platforms-dir", str(tmp_path), "--json"])
     payload = json.loads(as_json.output)
@@ -72,6 +75,7 @@ def test_init_interactive_prompts(tmp_path: Path) -> None:
             "-",  # device name skipped
             "peripheral_ic",  # kind
             "spi",  # access model
+            "yes",  # confirm the header's naming prefixes
             "yes",  # accept the cited SPI mode
             "no",  # reject the cited max clock
         ]
@@ -79,14 +83,16 @@ def test_init_interactive_prompts(tmp_path: Path) -> None:
     result = runner.invoke(app, ["platform", "init", str(root)], input=answers + "\n")
     assert result.exit_code == ExitCode.OK, result.output
     assert "Device kind? [mcu | peripheral_ic]" in result.output
-    device = load_package(root).manifest.devices[0]
+    manifest = load_package(root).manifest
+    assert manifest.package.vendor_prefixes == ["REG_FKAFE_", "REG_FKGPIO_"]
+    device = manifest.devices[0]
     assert device.name is None and device.bus_protocol is not None
     assert device.bus_protocol.spi_mode is not None and device.bus_protocol.max_clock_hz is None
 
 
 def test_interactive_invalid_choice_is_asked_again(tmp_path: Path) -> None:
     root = write_fake_package(tmp_path / "pkg", with_rev_a=False, with_app_note=False)
-    answers = "\n".join([DEVICE, "-", "chip", "peripheral_ic", "spi", "no", "no"])
+    answers = "\n".join([DEVICE, "-", "chip", "peripheral_ic", "spi", "no", "no", "no"])
     result = runner.invoke(app, ["platform", "init", str(root)], input=answers + "\n")
     assert result.exit_code == ExitCode.OK, result.output
     assert "please answer one of: mcu, peripheral_ic" in result.output

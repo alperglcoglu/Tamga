@@ -326,6 +326,10 @@ class PdfDocumentParser:
                 warnings.append("no outline and no numbered headings; chunks carry no section")
         labels = {m.pdf_page: m.printed_label for m in mapping.pages}
         doc_id = context.doc_id or identity.doc_id.value or Path(context.relative_path).stem
+        # The kind recorded in platform.yaml wins; the document is only asked when none is given.
+        doc_kind = context.source_kind if context.source_kind is not None else identity.kind
+        if not doc_kind.is_pdf:
+            raise ValueError(f"{context.relative_path}: source kind {doc_kind.value} is not a document kind")
         chunks: list[DocumentChunk] = []
         for ordinal, piece in enumerate(_merge_and_split(_pieces(pages, sections), self._min, self._max)):
             pdf_pages = PdfPageRange(start=piece.first_page, end=piece.last_page)
@@ -342,7 +346,7 @@ class PdfDocumentParser:
                     package_id=context.package_id,
                     device_id=context.device_id,
                     doc_id=doc_id,
-                    doc_kind=identity.kind,
+                    doc_kind=doc_kind,
                     revision=context.revision,
                     source_file=context.relative_path,
                     source_hash=context.source_hash,

@@ -28,7 +28,7 @@ def ident(tmp_path: Path, pages: list[list[str]], title: str | None = None):  # 
         ("FAKE-X1 Technical Reference Manual", SourceKind.PDF_REFERENCE_MANUAL, "reference manual"),
         ("FAKE-X1 Silicon Errata", SourceKind.PDF_ERRATA, "errata"),
         ("Using the FAKE-X1 (Application Note)", SourceKind.PDF_APP_NOTE, "app note"),
-        ("FAKE-X1 Evaluation Board User Guide", SourceKind.PDF_OTHER, "user guide"),
+        ("FAKE-X1 Evaluation Board User Guide", SourceKind.PDF_USER_GUIDE, "user guide"),
     ],
 )
 def test_kind_from_title_is_certain(tmp_path: Path, title: str, kind: SourceKind, label: str) -> None:

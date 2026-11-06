@@ -30,13 +30,17 @@ def ctx(rel: str) -> ParseContext:
 def header_db() -> MergedRegisterDatabase:
     db = MergedRegisterDatabase()
     db.set_rules("fake", RULES)
-    result, hints = AdiBitpBitmHeaderParser().parse_with_hints(FIX / "fake_afe.h", ctx("headers/fake_afe.h"))
+    result = AdiBitpBitmHeaderParser().parse(FIX / "fake_afe.h", ctx("headers/fake_afe.h"))
     relabel = [
         r.model_copy(update={"address": r.address.model_copy(update={"kind": "device_register"})})
         for r in result.registers
     ]
     db.add_source(
-        "fake", entry("headers/fake_afe.h", SourceKind.C_HEADER), relabel, hints.aliases, [b.name for b in hints.blocks]
+        "fake",
+        entry("headers/fake_afe.h", SourceKind.C_HEADER),
+        relabel,
+        result.aliases,
+        [b.name for b in result.blocks],
     )
     return db
 
@@ -87,8 +91,8 @@ def test_disagreeing_sources_record_a_conflict(tmp_path: Path) -> None:
 
 def test_svd_aliases_are_exposed() -> None:
     db = MergedRegisterDatabase()
-    result, hints = SvdParser().parse_with_hints(FIX / "fake_mcu.svd", ctx("svd/fake_mcu.svd"))
-    db.add_source("fake", entry("svd/fake_mcu.svd", SourceKind.SVD), result.registers, hints.aliases)
+    result = SvdParser().parse(FIX / "fake_mcu.svd", ctx("svd/fake_mcu.svd"))
+    db.add_source("fake", entry("svd/fake_mcu.svd", SourceKind.SVD), result.registers, result.aliases)
     assert [a.alias for a in db.aliases("fake")] == ["FKCCR[0]", "FKCCR[1]", "FKCCR[2]"]
     assert {r.name for r in db.lookup("FKCCR[1]").registers} == {"FKCCR1"}  # source-defined alias
     assert db.identifier_vocabulary("fake").aliases == tuple(db.aliases("fake"))

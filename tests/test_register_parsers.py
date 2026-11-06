@@ -15,7 +15,6 @@ from tamga.core.registers import AddressKind, ModifiedWriteValues, ReadAction, R
 from tamga.sources.registers.adi_header import AdiBitpBitmHeaderParser
 from tamga.sources.registers.c_macros import eval_int, scan_banners, scan_macros
 from tamga.sources.registers.cmsis_header import CmsisHeaderParser
-from tamga.sources.registers.hints import HintingRegisterParser
 from tamga.sources.registers.register_json import RegisterJsonParser
 from tamga.sources.registers.svd import SvdParser
 
@@ -64,10 +63,10 @@ def test_macro_scanner_continuations_comments_and_banners() -> None:
 def test_adi_header_parser() -> None:
     path = FIX / "fake_afe.h"
     parser = AdiBitpBitmHeaderParser()
-    assert isinstance(parser, RegisterSourceParser) and isinstance(parser, HintingRegisterParser)
+    assert isinstance(parser, RegisterSourceParser)
     assert parser.can_parse(path) == pytest.approx(0.9)
     assert CmsisHeaderParser().can_parse(path) == 0.0
-    result, hints = parser.parse_with_hints(path, ctx("headers/fake_afe.h"))
+    result = parser.parse(path, ctx("headers/fake_afe.h"))
     regs = {r.name: r for r in result.registers}
     assert set(regs) == {"FKAFECON", "FKADCCON", "FKSEQ_TRIGSEL", "FKLPDAC", "FKLPDAC0", "FKLPDAC1", "FKGP0CON"}
     con = regs["FKAFECON"]
@@ -106,14 +105,18 @@ def test_adi_header_parser() -> None:
     assert "does not follow" in reasons["FAKE_LIBRARY_CONSTANT"]
     assert reasons["FAKE_FN"] == "function-like macro"
     assert result.detected_sub_format is SourceSubFormat.ADI_BITP_BITM
-    assert hints.vendor_prefixes == ["REG_FKAFE_", "REG_FKGPIO_"]
-    assert [b.name for b in hints.blocks] == ["FKAFE", "FKGPIO"]
-    assert [(c.name, c.value.value) for c in hints.command_codes] == [
+    # prefixes are proposals with the line of the block's first REG_ macro, never rules by themselves
+    assert [(c.prefix, c.provenance.lines.start) for c in result.prefix_candidates] == [  # type: ignore[union-attr]
+        ("REG_FKAFE_", line_of(path, "REG_FKAFE_FKAFECON_RESET") + 1),
+        ("REG_FKGPIO_", line_of(path, "REG_FKGPIO_FKGP0CON ")),
+    ]
+    assert [b.name for b in result.blocks] == ["FKAFE", "FKGPIO"]
+    assert [(c.name, c.value.value) for c in result.command_codes] == [
         ("SETADDR", 0x11),
         ("READREG", 0x12),
         ("WRITEREG", 0x13),
     ]
-    cmd_prov = hints.command_codes[0].value.provenance
+    cmd_prov = result.command_codes[0].value.provenance
     assert isinstance(cmd_prov, DocumentProvenance) and cmd_prov.lines is not None
     assert cmd_prov.lines.start == line_of(path, "SPICMD_SETADDR")
 
@@ -123,7 +126,7 @@ def test_cmsis_header_parser() -> None:
     parser = CmsisHeaderParser()
     assert parser.can_parse(path) == pytest.approx(0.9)
     assert AdiBitpBitmHeaderParser().can_parse(path) == 0.0
-    result, hints = parser.parse_with_hints(path, ctx("headers/fake_cmsis.h", "FAKEMCU1"))
+    result = parser.parse(path, ctx("headers/fake_cmsis.h", "FAKEMCU1"))
     regs = {r.name: r for r in result.registers}
     tim2 = {n: r for n, r in regs.items() if n.startswith("FKTIM2_")}
     assert {n: (hex(r.address.value), r.data_width_bits, r.access) for n, r in tim2.items()} == {
@@ -143,15 +146,15 @@ def test_cmsis_header_parser() -> None:
     port = regs["FKPORT_FKODR"]  # a type without instances gives offset registers
     assert (port.address.kind, port.address.base_block, port.address.value) == (AddressKind.OFFSET, "FKPORT", 0)
     assert any("comment says offset 0x04" in u.reason for u in result.unrecognized)
-    assert [b.name for b in hints.blocks] == ["FKTIM2", "FKTIM3"]
-    assert hints.vendor_prefixes == []
+    assert [b.name for b in result.blocks] == ["FKTIM2", "FKTIM3"]
+    assert result.prefix_candidates == [] and result.command_codes == []
 
 
 def test_svd_parser_derived_dim_cluster_and_aliases() -> None:
     path = FIX / "fake_mcu.svd"
     parser = SvdParser()
     assert parser.can_parse(path) == pytest.approx(0.95)
-    result, hints = parser.parse_with_hints(path, ctx("svd/fake_mcu.svd", "FAKEMCU1"))
+    result = parser.parse(path, ctx("svd/fake_mcu.svd", "FAKEMCU1"))
     regs = {(r.block, r.name): r for r in result.registers}
     ctrl = regs[("FKTIM1", "FKCTRL")]
     assert (ctrl.address.value, ctrl.data_width_bits, ctrl.reset_value) == (0x4A000000, 32, 0x10)
@@ -172,7 +175,7 @@ def test_svd_parser_derived_dim_cluster_and_aliases() -> None:
         "FKTIM2",
         "FKTIM1/FKCTRL",
     }
-    assert [(a.alias, a.canonical, a.rule) for a in hints.aliases] == [
+    assert [(a.alias, a.canonical, a.rule) for a in result.aliases] == [
         (f"FKCCR[{i}]", f"FKCCR{i}", AliasRule.SVD_DIM_EXPANSION) for i in range(3)
     ]
 

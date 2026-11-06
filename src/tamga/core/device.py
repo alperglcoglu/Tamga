@@ -200,7 +200,7 @@ class DeviceDefinition(TamgaModel):
     """Common device model for MCUs and peripheral ICs."""
 
     id: str = Field(min_length=1)
-    name: str | None = None
+    name: Sourced[str] | None = Field(default=None, description="Human-readable name, with where it came from.")
     kind: Sourced[DeviceKind]
     access_model: Sourced[AccessModel]
     register_addressing: RegisterAddressing | None = None

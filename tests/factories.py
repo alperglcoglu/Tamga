@@ -6,7 +6,7 @@ describe any real device.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from tamga.constants import CONFIG_FILENAME, PLATFORM_MANIFEST_FILENAME
-from tamga.core.config_loader import Fts5Probe
+from tamga.core.documents import DocumentChunk
 from tamga.core.enums import SourceKind
 from tamga.core.provenance import (
     DocumentProvenance,
@@ -22,6 +22,14 @@ from tamga.core.provenance import (
     PdfPageRange,
     PrintedPageRange,
     UserInputProvenance,
+)
+from tamga.core.search import (
+    ProviderCapability,
+    ProviderHealth,
+    ProviderHit,
+    SearchFilters,
+    SearchProvider,
+    UpsertReport,
 )
 
 FAKE_TIME = datetime(2026, 1, 1, tzinfo=UTC)
@@ -165,6 +173,43 @@ class FakeTools:
         return f"{exe} (Fake) {self.available[exe]}\n"
 
 
-def fts5_ok() -> Fts5Probe:
-    """Probe result of a capable SQLite."""
-    return Fts5Probe(fts5=True, trigram=True, sqlite_version="9.9.9")
+class FakeSearchProvider:
+    """A registered search provider whose ``health()`` is fixed (no engine behind it)."""
+
+    def __init__(self, provider_id: str = "fts5", health: ProviderHealth | None = None) -> None:
+        self.provider_id = provider_id
+        self._health = health or ProviderHealth(provider_id=provider_id, available=True)
+
+    def capabilities(self) -> frozenset[ProviderCapability]:
+        """Lexical only."""
+        return frozenset({ProviderCapability.LEXICAL})
+
+    def upsert(self, chunks: Sequence[DocumentChunk]) -> UpsertReport:
+        """Accept nothing."""
+        return UpsertReport(inserted=0, updated=0)
+
+    def delete_document(self, doc_id: str, revision: str | None = None) -> int:
+        """Nothing stored."""
+        return 0
+
+    def delete_by_source_hash(self, source_hash: str) -> int:
+        """Nothing stored."""
+        return 0
+
+    def search(self, query: str, filters: SearchFilters, limit: int) -> list[ProviderHit]:
+        """No hits."""
+        return []
+
+    def health(self) -> ProviderHealth:
+        """The fixed health."""
+        return self._health
+
+
+def search_ok() -> dict[str, SearchProvider]:
+    """Registered providers of a capable installation (``fts5`` healthy)."""
+    return {"fts5": FakeSearchProvider()}
+
+
+def search_with(health: ProviderHealth) -> Callable[[], dict[str, SearchProvider]]:
+    """Registered ``fts5`` provider reporting ``health``."""
+    return lambda: {"fts5": FakeSearchProvider("fts5", health)}

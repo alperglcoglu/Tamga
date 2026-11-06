@@ -9,14 +9,16 @@ Layer: application. Steps:
 3. PDFs: kind, document id and revision from metadata and the first pages
    (:mod:`tamga.sources.documents.pdf_identity`). Uncertain values are asked/assumed the same way.
    Several revisions of one document: the newest is proposed from the revision order and the
-   user confirms it; the answer becomes an explicit ``supersedes`` list.
+   user confirms it; the answer becomes an explicit ``supersedes`` list whose
+   ``supersedes_provenance`` records the answer (``user_input``). An assumption has none.
 4. Mandatory facts the documents cannot give (device id, ``kind``, ``access_model``) come from
    the command line or the user and carry ``user_input`` provenance (``user_asserted``); with
    ``--non-interactive`` and no value the command exits 4 without writing anything. Values of an
    existing ``platform.yaml`` are kept.
 5. The register database is built; its blocks and bus command codes (e.g. SPI command bytes from
-   a vendor header) enter the device as ``exact`` facts; its naming prefixes become the package's
-   ``vendor_prefixes``.
+   a vendor header) enter the device as ``exact`` facts. The naming prefixes the sources report are
+   only *proposed* (with their source lines); they become ``vendor_prefixes`` when the user
+   confirms, and never enter identifier normalization otherwise.
 6. ``platform.yaml`` is written, the documents are indexed, and for SPI devices ``spi_mode`` and
    ``max_clock_hz`` are *proposed* from a document search with the cited page. Only a user's
    confirmation writes them (as ``cited`` facts); without confirmation they stay empty and are
@@ -49,7 +51,7 @@ from tamga.core.device import (
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
 from tamga.core.exit_codes import ExitCode
 from tamga.core.platform_package import CoverageSummary, PackageInfo, PlatformManifest, SourceEntry
-from tamga.core.provenance import DocumentProvenance, Sourced, UserInputProvenance, format_provenance
+from tamga.core.provenance import DocumentProvenance, Provenance, Sourced, UserInputProvenance, format_provenance
 from tamga.core.search import SearchFilters
 from tamga.core.search_fusion import FederatedDocumentIndex
 from tamga.platform import store
@@ -230,8 +232,6 @@ def _pdf_entry(ctx: _Ctx, rec: Recognition, digest: str) -> tuple[SourceEntry, P
     if not identity.revision.certain:
         revision = ctx.ask(f"{rel}: document revision? ({identity.revision.evidence}; '-' for none)", revision)
         asked = True
-    if identity.kind_label == "user guide" and kind is SourceKind.PDF_OTHER:
-        ctx.report.warnings.append(f"{rel}: user guide stored as pdf_other (no dedicated source kind)")
     if asked and ctx.prompter.interactive:
         method, score = RecognitionMethod.USER_DECLARED, None
     else:
@@ -260,6 +260,19 @@ def _reuse(ctx: _Ctx, rel: Path) -> SourceEntry | None:
     return None
 
 
+def _previous_decision(ctx: _Ctx, doc_id: str, revs: set[str]) -> tuple[str, Provenance] | None:
+    """A user-confirmed latest revision of an earlier init for exactly these revisions."""
+    if ctx.previous is None:
+        return None
+    prev = [s for s in ctx.previous.manifest.sources if s.doc_id == doc_id and s.revision]
+    if {s.revision for s in prev} != revs:
+        return None
+    for s in prev:
+        if s.supersedes and s.supersedes_provenance is not None and s.revision is not None:
+            return s.revision, s.supersedes_provenance
+    return None
+
+
 def _resolve_revisions(ctx: _Ctx, sources: list[SourceEntry]) -> list[SourceEntry] | None:
     by_doc: dict[str, list[SourceEntry]] = {}
     for s in sources:
@@ -274,16 +287,21 @@ def _resolve_revisions(ctx: _Ctx, sources: list[SourceEntry]) -> list[SourceEntr
         if len(entries) < 2:
             continue
         ordered = sorted(revs, key=revision_order_key)
-        latest = (
-            ctx.ask(f"{doc_id} has revisions {', '.join(ordered)}; which one is the latest?", ordered[-1], ordered)
-            or ordered[-1]
-        )
+        kept = _previous_decision(ctx, doc_id, set(revs))
+        prov: Provenance | None
+        if kept is not None:
+            latest, prov = kept
+        else:
+            question = f"{doc_id} has revisions {', '.join(ordered)}; which one is the latest?"
+            latest = ctx.ask(question, ordered[-1], ordered) or ordered[-1]
+            # Only a user's answer is recorded as the decision's provenance; an assumption has none.
+            prov = ctx.user(f"{question} -> {latest}") if ctx.prompter.interactive else None
         olds = [r for r in ordered if r != latest]
         for i, s in enumerate(out):
             if s.doc_id == doc_id and s.revision == latest:
-                out[i] = s.model_copy(update={"supersedes": olds})
+                out[i] = s.model_copy(update={"supersedes": olds, "supersedes_provenance": prov})
             elif s.doc_id == doc_id and s.supersedes:
-                out[i] = s.model_copy(update={"supersedes": []})
+                out[i] = s.model_copy(update={"supersedes": [], "supersedes_provenance": None})
     return out
 
 
@@ -294,9 +312,15 @@ def _device(ctx: _Ctx, opts: InitOptions, proposal_id: str | None) -> DeviceDefi
         device_id = ctx.prompter.ask(
             "Device id (e.g. the part number)?", proposal_id if ctx.prompter.interactive else None
         )
-    name = opts.device_name or (prev.name if prev else None)
-    if name is None and ctx.prompter.interactive:
-        name = ctx.prompter.ask("Device name (optional, '-' to skip)?", None)
+    name: Sourced[str] | None = None
+    if opts.device_name:
+        name = Sourced[str](value=opts.device_name, provenance=ctx.user("--device-name"))
+    elif prev is not None and prev.name is not None:
+        name = prev.name
+    elif ctx.prompter.interactive:
+        answer = ctx.prompter.ask("Device name (optional, '-' to skip)?", None)
+        if answer:
+            name = Sourced[str](value=answer, provenance=ctx.user("device name"))
 
     def sourced_enum(value: Any, option: Any, prev_value: Any, question: str, enum: Any) -> Any:
         if option is not None:
@@ -468,8 +492,20 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
     if report.errors:
         report.questions = list(prompter.log)
         return InitOutcome(ExitCode.INVALID_INPUT, report)
-    if not info.vendor_prefixes and build.vendor_prefixes():
-        info = info.model_copy(update={"vendor_prefixes": build.vendor_prefixes()})
+    candidates = build.prefix_candidates()
+    if not info.vendor_prefixes and candidates:
+        listed = ", ".join(f"{c.prefix} {format_provenance(c.provenance)}" for c in candidates)
+        question = f"use the naming prefixes {listed} as vendor_prefixes (stripped for normalized matches)?"
+        if not ctx.prompter.interactive:
+            ctx.prompter.ask(question, None)
+            report.proposals.append(
+                f"vendor_prefixes = {', '.join(c.prefix for c in candidates)} from {listed}"
+                " (not written: needs confirmation, run init interactively)"
+            )
+        elif ctx.prompter.ask(question, "yes", ["yes", "no"]) == "yes":
+            info = info.model_copy(update={"vendor_prefixes": [c.prefix for c in candidates]})
+            # the register database is rebuilt so its naming rules include the confirmed prefixes
+            build = build_register_database(Package(root, draft.model_copy(update={"package": info})), registries)
     updates: dict[str, Any] = {"blocks": build.blocks() or device.blocks}
     codes = build.command_codes()
     if codes and device.access_model.value is not AccessModel.MEMORY_MAPPED:

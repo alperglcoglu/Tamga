@@ -37,7 +37,6 @@ from tamga.core.registers import (
     RegisterDefinition,
 )
 from tamga.core.structured_log import log_source_access
-from tamga.sources.registers.hints import SourceHints
 
 
 def _enum_value(raw: Any, enum: Any) -> Any:
@@ -66,16 +65,12 @@ class SvdParser:
             return 0.95
         return 0.3 if "<device" in head and "<peripheral" in head else 0.0
 
-    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
-        """Registers with SVD path provenance."""
-        return self.parse_with_hints(path, context)[0]
-
     def _prov(self, context: ParseContext, svd_path: str) -> DocumentProvenance:
         return DocumentProvenance(
             source_kind=SourceKind.SVD, file=context.relative_path, source_hash=context.source_hash, svd_path=svd_path
         )
 
-    def parse_with_hints(self, path: Path, context: ParseContext) -> tuple[RegisterParseResult, SourceHints]:
+    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
         """Parse peripherals, registers, fields and dim aliases."""
         from cmsis_svd.parser import SVDParser
 
@@ -142,8 +137,7 @@ class SvdParser:
                                 provenance=self._prov(context, rpath),
                             )
                         )
-        result = RegisterParseResult(registers=registers, unrecognized=unrecognized)
-        return result, SourceHints(blocks=blocks, aliases=aliases)
+        return RegisterParseResult(registers=registers, unrecognized=unrecognized, blocks=blocks, aliases=aliases)
 
     def _peripherals(self, items: list[Any]) -> list[Any]:
         """Peripherals with ``dim`` peripheral arrays expanded (``SVDPeripheralArray.peripherals``)."""

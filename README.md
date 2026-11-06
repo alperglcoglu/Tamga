@@ -183,7 +183,6 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   │   ├── cmsis_header.py         CMSIS _TypeDef/_BASE/_Pos/_Msk header parser'ı.
 │   │   │   ├── svd.py                  cmsis-svd üzerine SVD parser'ı (derivedFrom, dim → alias, cluster).
 │   │   │   ├── register_json.py        Şema doğrulamalı register_json parser'ı.
-│   │   │   ├── hints.py                SourceHints: register dışı kaynak bilgileri (önek, blok, komut kodu, alias).
 │   │   │   └── database.py             MergedRegisterDatabase: çok kaynak birleştirme + SOURCE_CONFLICT kaydı.
 │   │   └── documents/
 │   │       ├── pdf_backend.py          PdfBackend sözleşmesi ve (doğrulanmış) kütüphane karşılaştırması.
@@ -194,6 +193,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │       └── pdf_parser.py           PDF DocumentParser: sayfa eşleme, bölüm, tablo/şekil, parça, tanım işareti.
 │   ├── search/
 │   │   ├── fts5.py                     FTS5 SearchProvider: metin/BM25, identifier anahtar tablosu, trigram.
+│   │   ├── fts5_probe.py               Gerçek FTS5/trigram sanal tablo yoklaması (core'dan taşındı).
 │   │   ├── query.py                    Sorguyu identifier adayları ve kelimelere ayırma (FTS5 sözdizimi geçirilmez).
 │   │   └── revisions.py                supersedes ile en yeni revizyon çözümü ve belirsizlik tespiti.
 │   ├── platform/                       Uygulama katmanı: paket iş akışları (core bunu import etmez).
@@ -218,7 +218,8 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── __init__.py                     Test paketi işaretçisi.
     ├── factories.py                    Açıkça sahte provenance, cihaz, manifest, config ve araç fabrikaları.
     ├── test_config.py                  Config modeli ve yükleyici (alanlar, enum'lar, yollar, paketler, araçlar).
-    ├── test_fts5_probe.py              Gerçek FTS5 testi ve FTS5'siz/trigram'sız sahte SQLite.
+    ├── test_fts5_probe.py              tamga.search.fts5_probe: gerçek FTS5 testi ve FTS5'siz/trigram'sız sahte SQLite.
+    ├── test_contract_changes.py        Onaylanan 7 sözleşme değişikliğinin doğrulayıcıları ve davranışı.
     ├── test_platform_manifest.py       platform.yaml şeması ve core_api_version uyumu.
     ├── test_device.py                  Device uyumluluk kuralları; adres/veri genişliği; boş kalan değerler.
     ├── test_provenance.py              Köken ayrımı, ayrı konum alanları, tek satır biçimleri.
@@ -307,7 +308,7 @@ varsa 2/3, yoksa 9.
 warning: TOOLCHAIN_MISSING [toolchains.1]: toolchain target: executable 'arm-none-eabi-gcc' not found (hint: ...)
 package example_ic 0.1.0: device EXAMPLE-IC
 tool toolchain host: ok (/usr/bin/gcc, version 13.3.0)
-sqlite 3.x: fts5=yes, trigram=yes
+search provider fts5: available
 config OK
 ```
 
@@ -319,12 +320,16 @@ config OK
    `--non-interactive`'de öneri **varsayım** olarak kaydedilir, raporlanır ve `platform.yaml`'ın
    yorum başlığına yazılır. Tanıma yöntemi `sources[].recognition` / `recognition_score`'da durur.
 3. Aynı dokümanın birden çok revizyonu: revizyon sırasından (`0 < 1 < … < A < B`) en yeni önerilir,
-   kullanıcı onaylar; sonuç açık `supersedes` listesidir.
-4. Cihaz kimliği, `kind`, `access_model` dokümandan çıkarılmaz: seçenekten veya sorudan gelir,
-   `user_input` provenance'ıyla (`user_asserted`) kaydedilir. Yoksa (`--non-interactive`) çıkış 4,
+   kullanıcı onaylar; sonuç açık `supersedes` listesidir ve kararın kendisi
+   `supersedes_provenance` (`user_input`, soru + yanıt) olarak saklanır. Etkileşimsiz modda karar
+   varsayımdır, provenance'ı yoktur. Sonraki init'ler onaylı kararı tekrar sormaz.
+4. Cihaz kimliği, `kind`, `access_model` (ve isteğe bağlı cihaz adı, `Sourced[str]`) dokümandan
+   çıkarılmaz: seçenekten veya sorudan gelir, `user_input` provenance'ıyla (`user_asserted`) kaydedilir. Yoksa (`--non-interactive`) çıkış 4,
    hiçbir dosya yazılmaz. Var olan `platform.yaml`'daki değerler korunur.
-5. Header'dan gelen bloklar ve SPI komut kodları (`SPICMD_*`) cihaza `exact` olarak girer; header'ın
-   ad önekleri (`REG_<BLOK>_`) paketin `vendor_prefixes`'i olur.
+5. Header'dan gelen bloklar ve SPI komut kodları (`SPICMD_*`) cihaza `exact` olarak girer. Header'ın
+   ad önekleri (`REG_<BLOK>_`, `RegisterParseResult.prefix_candidates`) yalnızca **önerilir** (kaynak
+   satırlarıyla); kullanıcı onaylarsa `vendor_prefixes`'e yazılır. Onaysız önek normalizasyona girmez;
+   etkileşimsiz modda öneri raporlanır ve `platform.yaml` yorumuna yazılır.
 6. Dokümanlar indekslenir. SPI cihazı için `spi_mode` ve `max_clock_hz` doküman aramasıyla
    **önerilir** (sayfa atfıyla, `cited`); yalnızca kullanıcı onaylarsa yazılır. Etkileşimsiz modda
    öneri raporlanır, alan boş kalır. Hiçbir değer ezberden doldurulmaz.
@@ -332,9 +337,12 @@ config OK
 
 `check-config` sırası: YAML → `ProjectConfig` doğrulaması → yolların varlığı → paketlerin
 yüklenmesi, cihaz/board seçimi ve `core_api_version` uyumu → toolchain ve etkin analizörlerin
-varlığı ve sürüm aralığı → FTS5 yetenek testi. FTS5, SQLite sürümüne bakılarak değil, bellekte
-gerçek bir FTS5 sanal tablosu oluşturulup sorgulanarak test edilir; trigram tokenizer ayrıca
-denenir (yoksa yalnızca uyarı). Config hatası araç hatasından önceliklidir (2 > 3).
+varlığı ve sürüm aralığı → arama sağlayıcılarının sağlığı. Core hiçbir arama motorunu doğrudan
+çağırmaz: `search.providers`'taki her kimlik, `tamga.search_providers` entry point grubunda kayıtlı
+sağlayıcıyla eşlenir ve `health()` sonucu kullanılır (kayıtlı değil / kullanılamıyor → hata 3,
+`health().warnings` → uyarı). FTS5 sağlayıcısının sağlığı, SQLite sürümüne bakılarak değil, bellekte
+gerçek bir FTS5 sanal tablosu oluşturulup sorgulanarak belirlenir (`tamga.search.fts5_probe`);
+trigram tokenizer yoksa `warnings`'e girer. Config hatası araç hatasından önceliklidir (2 > 3).
 
 ## 7. Device, platform paketi ve proje farkı
 
@@ -434,7 +442,9 @@ verilen çağrı kimliğini taşır.
 | `RegisterDatabase` | birden çok kaynağı birleştirir; farklılıkta `RegisterConflict` üretir, sessizce seçmez | mevcut: `MergedRegisterDatabase` |
 | `DocumentIndex` | Core/araç/ajanın gördüğü tek arama arayüzü | `FederatedDocumentIndex` mevcut |
 | `SearchProvider` | `provider_id`, `capabilities()`, idempotent `upsert`, `delete_document`, `delete_by_source_hash`, `search`, `health` | mevcut: `Fts5SearchProvider` |
-| `HintingRegisterParser` / `SourceHints` (sources katmanı, core değil) | aynı ayrıştırmadan register dışı bilgiler: vendor önekleri, bloklar, bus komut kodları, kaynakça tanımlı alias'lar (hepsi provenance'lı) | mevcut |
+| `RegisterParseResult` register dışı alanları | tipli `blocks` (`DeviceBlock`), `command_codes` (`CommandCode`), `aliases` (`IdentifierAlias`), `prefix_candidates` (`PrefixCandidate`); her öğe kaynağa dayanan provenance taşımak zorunda (doğrulayıcı `user_input`/`tool_run` kökenli öğeyi reddeder). Önek adayları yalnızca öneridir | mevcut |
+| `ParseContext.source_kind` | `platform.yaml`'daki tür; doküman parser'ı türü yalnızca bu boşsa kendisi tahmin eder | mevcut |
+| `ProviderHealth.warnings` | kullanılabilir ama kısıtlı sağlayıcının uyarıları (ör. trigram yok); `check-config` bunları uyarı olarak gösterir | mevcut |
 
 **Kaynak parser'ları** (`tamga.sources.registers`):
 
@@ -638,7 +648,7 @@ uv run mypy --strict .
 uv run pytest
 ```
 
-Testler gerçek harici araç çalıştırmaz: `check_config` `which`/`run`/FTS5 testini enjekte
+Testler gerçek harici araç çalıştırmaz: `check_config` `which`/`run`/arama sağlayıcılarını enjekte
 edilebilir alır. Testlerdeki tüm adres, sayfa, satır ve kodlar **açıkça sahtedir** (`FAKE-IC`,
 `fake_ic.h`). Mimari testleri import yönünü, ürün adlarının yalnızca `constants.py`'de
 yazıldığını ve her Python dosyasında modül docstring'i olduğunu denetler.
@@ -686,7 +696,8 @@ Faz 2'de **mevcut** olanlar: `platform init/check/reindex/list`, `search`; ADI v
 SVD, register_json ve PDF parser'ları; pypdfium2/pypdf backend'leri; FTS5 sağlayıcısı;
 `MergedRegisterDatabase`; kapsama raporu; paket keşfi; conformance ve arama kalite testleri;
 `platforms/ad5941/` paketi (gerçek ADI header'ından: 10 blok, 203 register, 668 alan, 4 SPI komut
-kodu `exact`; register genişlikleri ve SPI modu/saat hızı kaynakta olmadığı için boş ve raporlu).
+kodu `exact`; register genişlikleri ve SPI modu/saat hızı kaynakta olmadığı için boş ve raporlu;
+header'ın `REG_<BLOK>_` önekleri onay bekleyen öneri olarak `platform.yaml` yorumunda).
 
 Faz 1'de **mevcut** olanlar: tüm Pydantic modelleri ve Protocol'ler; `config_loader` ve
 `tamga check-config`; `platform list`; identifier normalizasyonu; arama sonuç birleştirme
@@ -727,9 +738,9 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 
 13. **pypdfium2 `==5.14.0`'a sabit.** `get_page_label()` bu sürümde var; `get_toc()` dönüş tipi
     sürümler arasında değiştiği için sürüm sabittir. pypdf yedek backend'dir ve aynı testlerden geçer.
-14. **Register dışı kaynak bilgileri (`SourceHints`) sources katmanında.** `RegisterParseResult`
-    yalnızca register taşıdığı için önek/blok/komut kodu/alias bilgisi `HintingRegisterParser`
-    protokolüyle aynı ayrıştırmadan alınır; Core değişmedi (bkz. §15 öneri 2).
+14. **Register dışı kaynak bilgileri `RegisterParseResult`'ta, tipli ve provenance'lı.** (§15'te
+    onaylanan değişiklik 2.) Serbest sözlük yoktur; önek adayları normalizasyona doğrudan girmez,
+    init kullanıcıya önerir.
 15. **register_json provenance'ı `dosya:satır` + datasheet kimliği.** Sayfa konumlayıcısı PDF dışı
     provenance'ta geçersiz olduğu için atfedilen sayfa, provenance'ın gösterdiği JSON satırında durur;
     güven `exact` kalır.
@@ -760,20 +771,24 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | Toolchain sürüm uyuşmazlığı engelleyici mi? | `compile_check` yine derler, `partial` + uyarı, gerçek sürüm provenance'ta; toolchain başına `version_policy: warn \| block` (varsayılan `warn`) | Şema alanı mevcut; `check-config` politikaya uyar; `block` engellemesi Faz 4 `before_compile` kritik hook'u |
 | `ECAP[1]`, `ECAP1` ile eşdeğer mi? | Otomatik değil; yalnızca kaynak açıkça tanımlıyorsa (ör. SVD dim/dimIndex) alias olarak, provenance'ıyla | `IdentifierAlias` + `AliasTable`; aksi halde en fazla `partial` / `index_unverified` + "index mapping not verified" uyarısı (kural 7–8) |
 
-### Açık kalanlar: onay bekleyen sözleşme değişikliği önerileri
+### Onaylanıp uygulanan sözleşme değişiklikleri (Faz 2, ayrı commit)
 
-Faz 2'de `core/` altında **hiçbir dosya değiştirilmedi**; aşağıdakiler geçici çözümlerle
-karşılandı ve onay beklemektedir:
-
-| # | Öneri | Gerekçe | Şu anki geçici çözüm |
+| # | Değişiklik | Koşul / ayrıntı | Uygulama ve test |
 |---|---|---|---|
-| 1 | `ParseContext`'e `source_kind: SourceKind \| None` | `DocumentChunk.doc_kind` zorunlu ama parser manifestteki türü bilmiyor | parser türü PDF'ten kendisi tanır; paket kurucu `model_copy` ile manifestteki türü yazar |
-| 2 | `RegisterParseResult`'a `hints` (önek, blok, komut kodu, alias) | header/SVD register dışı bilgi de taşır | sources katmanında `HintingRegisterParser` + `SourceHints` |
-| 3 | `SourceEntry`'ye `supersedes_provenance: Provenance \| None` | "en yeni" kararı kullanıcı onayıdır, `user_input` provenance'ı saklanmalı | karar `.index/init_report.json`'da ve varsayımsa `platform.yaml` yorumunda |
-| 4 | `DeviceDefinition.name`'i `Sourced[str] \| None` yapmak | kullanıcı verdiği her değer `user_input` provenance'lı olmalı | ad düz metin; soru/yanıt init raporunda |
-| 5 | `SourceKind.PDF_USER_GUIDE` | spesifikasyon *user guide* türünü sayıyor | `pdf_other` + init uyarısı |
-| 6 | `probe_fts5`'i `core.config_loader`'dan `tamga.search`'e taşımak (config_loader enjekte edilebilir prob alır) | "core'da FTS5'e özgü satır olmasın" kabul ölçütü; Faz 1'den kalan prob, `SearchProviderKind.FTS5` ve iki docstring cümlesi core'da | Faz 2 core'a yeni FTS5 kodu eklemedi; `test_core_has_no_new_fts5_specific_code` mevcut durumu sabitler |
-| 7 | `CoverageEntry.block`'u `str \| None` yapmak | yalnızca dokümanın tanımladığı (`cited_only`) adın bloğu bilinmez | `block=""` |
+| 1 | `ParseContext.source_kind: SourceKind \| None` | manifestteki tür parser'a gider; parser yalnızca boşsa tahmin eder, doküman dışı türü reddeder | `pdf_parser`; paket kurucudaki `model_copy` kaldırıldı — `test_parser_uses_the_recorded_kind` |
+| 2 | `RegisterParseResult`'a tipli `blocks`, `command_codes`, `aliases`, `prefix_candidates` | serbest sözlük yok; her öğe kaynak kökenli provenance zorunlu; önekler normalizasyona doğrudan girmez, init önerir, kullanıcı onaylarsa `platform.yaml`'a yazılır; `SourceHints`/`HintingRegisterParser` kaldırıldı | parser'lar tek `parse()`; init önek sorusu — `test_register_parse_result_facts_need_source_provenance`, `test_rejected_prefixes_are_not_written`, `test_confirmed_prefixes_and_latest_revision` |
+| 3 | `SourceEntry.supersedes_provenance: Provenance \| None` | yalnızca `supersedes` varken; `tool_run` kökenli olamaz; kullanıcı onayı `user_input`, varsayım boş | init + yeniden init'te korunur — `test_supersedes_provenance_rules`, `test_previous_revision_decision_is_kept` |
+| 4 | `DeviceDefinition.name: Sourced[str] \| None` | düz metin reddedilir | `--device-name` / soru → `user_input` — `test_device_name_is_sourced` |
+| 5 | `SourceKind.PDF_USER_GUIDE` (`user guide` etiketi) | `pdf_identity` *user guide*'ı bu türe eşler | `test_user_guide_kind`, `test_kind_from_title_is_certain` |
+| 6 | `probe_fts5` → `tamga.search.fts5_probe`; config yükleyici kayıtlı `SearchProvider`'ların `health()`'ini kullanır | `core.registry.discover_search_providers()` (entry point `tamga.search_providers`); trigram uyarısı için `ProviderHealth.warnings` eklendi | `test_config.py` sağlayıcı enjeksiyonu, `test_core_has_no_fts5_specific_code`, `test_config_loader_no_longer_offers_an_fts5_probe` |
+| 7 | `CoverageEntry.block: str \| None` + `unassigned_reason` | blok boşsa neden zorunlu, blok doluysa neden yasak, boş dizgi blok yasak | `check.py` (`DOCUMENT_ONLY`, `NO_BLOCK_IN_SOURCE`) — `test_coverage_entry_block_or_reason`, `test_cited_only_entry_explains_its_missing_block` |
+
+Core'da FTS5 artık yalnızca yapılandırılabilir sağlayıcı kimliği olarak geçer
+(`SearchProviderKind.FTS5 = "fts5"` ve varsayılanı); motor mantığı, `sqlite3` importu yoktur.
+
+### Açık kalanlar
+
+Şu anda açık soru yoktur.
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
 

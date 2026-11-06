@@ -46,6 +46,9 @@ from tamga.platform.registries import Registries, default_registries
 from tamga.search.fts5 import Fts5SearchProvider
 from tamga.sources.documents.text import Vocabulary
 
+NO_BLOCK_IN_SOURCE = "the structural source assigns this register to no block"
+DOCUMENT_ONLY = "defined only in a document; no structural source names it, so its block is unknown"
+
 
 @dataclass(frozen=True)
 class CheckIssue:
@@ -131,7 +134,11 @@ def compute_coverage(
     for key in sorted(db.register_keys(), key=lambda k: (k.device_id, k.block or "", k.name)):
         entries.append(
             CoverageEntry(
-                device_id=key.device_id, block=key.block or "", register_name=key.name, level=CoverageLevel.EXACT
+                device_id=key.device_id,
+                block=key.block,
+                unassigned_reason=None if key.block else NO_BLOCK_IN_SOURCE,
+                register_name=key.name,
+                level=CoverageLevel.EXACT,
             )
         )
         register_blocks.add(key.block or "")
@@ -150,14 +157,17 @@ def compute_coverage(
                 continue
             entries.append(
                 CoverageEntry(
-                    device_id=pkg.default_device(), block="", register_name=ident, level=CoverageLevel.CITED_ONLY
+                    device_id=pkg.default_device(),
+                    unassigned_reason=DOCUMENT_ONLY,
+                    register_name=ident,
+                    level=CoverageLevel.CITED_ONLY,
                 )
             )
             cited.append({"identifier": ident, "citation": format_provenance(prov)})
     report = CoverageReport(entries=entries)
     blocks: dict[str, dict[str, int]] = {}
     for e in entries:
-        row = blocks.setdefault(e.block or "(document)", {level.value: 0 for level in CoverageLevel})
+        row = blocks.setdefault(e.block or "(no block)", {level.value: 0 for level in CoverageLevel})
         row[e.level.value] += 1
     details = {
         "summary": report.summary().model_dump(),
@@ -231,7 +241,7 @@ def _check_index(report: CheckReport, pkg: Package, build: RegisterBuild) -> Fts
     if not health.available:
         report.error(ErrorCode.SEARCH_UNAVAILABLE, health.reason or "search provider unavailable", store.SEARCH_DB)
         return None
-    for w in provider.warnings():
+    for w in health.warnings:
         report.warn(ErrorCode.CAPABILITY_MISSING, w)
     sample = next(iter(n for n, _ in provider.defined_identifiers()), None) or next(
         iter(provider.known_identifiers(SearchFilters())), None

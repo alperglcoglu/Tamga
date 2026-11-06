@@ -19,7 +19,7 @@ from pathlib import Path
 
 from tamga.core.device import AccessModel, DeviceKind
 from tamga.platform.init import InitOptions, InitOutcome, run_init
-from tamga.platform.prompter import NonInteractivePrompter
+from tamga.platform.prompter import NonInteractivePrompter, ScriptedPrompter
 from tests.pdf_synth import Bookmark, LabelRange, SyntheticPdf, write_pdf
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -211,7 +211,24 @@ def write_fake_package(root: Path, *, with_rev_a: bool = True, with_app_note: bo
     return root
 
 
+CONFIRMING_ANSWERS: dict[str, str | None] = {
+    "naming prefixes": "yes",
+    "which one is the latest": "B",
+    "accept bus_protocol": "no",
+}
+"""What the engineer answers in the shared fake package: confirm the header's prefixes and Rev. B,
+leave the datasheet-only bus facts empty."""
+
+
 def init_fake_package(root: Path) -> InitOutcome:
+    """Run ``platform init`` interactively (scripted answers) with the device facts as options."""
+    return run_init(
+        InitOptions(folder=root, device_id=DEVICE, kind=DeviceKind.PERIPHERAL_IC, access_model=AccessModel.SPI),
+        ScriptedPrompter(dict(CONFIRMING_ANSWERS)),
+    )
+
+
+def init_fake_package_non_interactive(root: Path) -> InitOutcome:
     """Run ``platform init --non-interactive`` with the mandatory device facts as options."""
     return run_init(
         InitOptions(

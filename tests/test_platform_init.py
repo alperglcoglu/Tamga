@@ -6,6 +6,7 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
 import yaml
 
 from tamga.constants import PLATFORM_MANIFEST_FILENAME
@@ -18,7 +19,7 @@ from tamga.platform import store
 from tamga.platform.build import load_package
 from tamga.platform.init import InitOptions, revision_order_key, run_init
 from tamga.platform.prompter import NonInteractivePrompter, ScriptedPrompter
-from tests.fake_package import DEVICE, DS_ID, FIXTURES, write_fake_package
+from tests.fake_package import DEVICE, DS_ID, FIXTURES, init_fake_package_non_interactive, write_fake_package
 from tests.pdf_synth import SyntheticPdf, write_pdf
 
 OPTS = {"device_id": DEVICE, "kind": DeviceKind.PERIPHERAL_IC, "access_model": AccessModel.SPI}
@@ -37,7 +38,15 @@ def test_missing_mandatory_facts_exit_4_and_write_nothing(tmp_path: Path) -> Non
     assert not (root / PLATFORM_MANIFEST_FILENAME).exists()
 
 
-def test_non_interactive_package(fake_package_root: Path) -> None:
+@pytest.fixture(scope="module")
+def noninteractive_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = write_fake_package(tmp_path_factory.mktemp("ni") / "fake_afe")
+    assert init_fake_package_non_interactive(root).exit_code is ExitCode.OK
+    return root
+
+
+def test_non_interactive_package(noninteractive_root: Path) -> None:
+    fake_package_root = noninteractive_root
     manifest = load_package(fake_package_root).manifest
     device = manifest.devices[0]
     assert (device.id, device.kind.value, device.access_model.value) == (
@@ -60,7 +69,8 @@ def test_non_interactive_package(fake_package_root: Path) -> None:
     assert confidence_of(prov) is Confidence.EXACT
     # datasheet-only facts are proposed, not written, without a user's confirmation
     assert device.bus_protocol.spi_mode is None and device.bus_protocol.max_clock_hz is None
-    assert manifest.package.vendor_prefixes == ["REG_FKAFE_", "REG_FKGPIO_"]
+    # the header's naming prefixes are only proposed: without confirmation they are not rules
+    assert manifest.package.vendor_prefixes == []
     sources = {s.path.as_posix(): s for s in manifest.sources}
     assert set(sources) == {"headers/fake_afe.h", "docs/fake_ds_revB.pdf", "docs/fake_ds_revA.pdf", "docs/fake_an.pdf"}
     header = sources["headers/fake_afe.h"]
@@ -78,6 +88,7 @@ def test_non_interactive_package(fake_package_root: Path) -> None:
         ["A"],
         RecognitionMethod.PDF_METADATA,
     )
+    assert b.supersedes_provenance is None  # assumed, not decided by anyone
     assert (a.revision, a.supersedes) == ("A", [])
     assert (an.kind, an.revision) == (SourceKind.PDF_APP_NOTE, "0")
     for s in manifest.sources:
@@ -85,11 +96,15 @@ def test_non_interactive_package(fake_package_root: Path) -> None:
     assert (manifest.coverage.exact, manifest.coverage.cited_only) == (7, 1)
 
 
-def test_non_interactive_report_comments_and_index_files(fake_package_root: Path) -> None:
+def test_non_interactive_report_comments_and_index_files(noninteractive_root: Path) -> None:
+    fake_package_root = noninteractive_root
     text = (fake_package_root / PLATFORM_MANIFEST_FILENAME).read_text(encoding="utf-8")
     assert "ASSUMPTIONS (made with --non-interactive" in text
     assert f"{DS_ID} has revisions A, B; which one is the latest? -> assumed 'B'" in text
     assert "bus_protocol.spi_mode = 0 [FAKE-DS-0042 datasheet Rev. B, s. 5, Bölüm 5]" in text
+    assert (
+        "vendor_prefixes = REG_FKAFE_, REG_FKGPIO_ from REG_FKAFE_ [fake_afe.h:9], REG_FKGPIO_ [fake_afe.h:39]" in text
+    )
     PlatformManifest.model_validate(yaml.safe_load(text))
     report = json.loads((store.index_dir(fake_package_root) / store.INIT_REPORT).read_text(encoding="utf-8"))
     assert report["unrecognized"] == ["docs/notes.txt"]
@@ -118,7 +133,9 @@ def test_interactive_answers_and_confirmed_cited_proposal(tmp_path: Path) -> Non
     out = run_init(InitOptions(root), prompter)
     assert out.exit_code is ExitCode.OK and out.manifest is not None
     device = out.manifest.devices[0]
-    assert device.name == "Fake AFE"
+    assert device.name is not None and device.name.value == "Fake AFE"
+    assert isinstance(device.name.provenance, UserInputProvenance)
+    assert device.name.provenance.context == "platform init: device name"
     assert isinstance(device.kind.provenance, UserInputProvenance)
     assert device.kind.provenance.context == "platform init: kind"
     assert out.report.assumptions == []
@@ -207,3 +224,34 @@ def test_two_files_with_the_same_revision_cannot_be_told_apart(tmp_path: Path) -
 
 def test_revision_order_proposal() -> None:
     assert sorted(["B", "0", "A", "10", "2"], key=revision_order_key) == ["0", "2", "10", "A", "B"]
+
+
+def test_confirmed_prefixes_and_latest_revision(fake_package_root: Path) -> None:
+    """The shared package was initialized with the engineer confirming prefixes and Rev. B."""
+    manifest = load_package(fake_package_root).manifest
+    assert manifest.package.vendor_prefixes == ["REG_FKAFE_", "REG_FKGPIO_"]
+    b = next(s for s in manifest.sources if s.revision == "B")
+    assert b.supersedes == ["A"]
+    assert isinstance(b.supersedes_provenance, UserInputProvenance)
+    assert (
+        b.supersedes_provenance.context == f"platform init: {DS_ID} has revisions A, B; which one is the latest? -> B"
+    )
+    assert "ASSUMPTIONS" not in (fake_package_root / PLATFORM_MANIFEST_FILENAME).read_text(encoding="utf-8")
+
+
+def test_rejected_prefixes_are_not_written(tmp_path: Path) -> None:
+    root = write_fake_package(tmp_path / "pkg", with_rev_a=False, with_app_note=False)
+    out = run_init(InitOptions(root, **OPTS), ScriptedPrompter({"naming prefixes": "no", "accept bus_protocol": "no"}))  # type: ignore[arg-type]
+    assert out.manifest is not None and out.manifest.package.vendor_prefixes == []
+    assert any("naming prefixes REG_FKAFE_ [fake_afe.h:9]" in q.question for q in out.report.questions)
+
+
+def test_previous_revision_decision_is_kept(fresh_fake_package: Path) -> None:
+    before = next(s for s in load_package(fresh_fake_package).manifest.sources if s.revision == "B")
+    prompter = NonInteractivePrompter()
+    out = run_init(InitOptions(fresh_fake_package, True), prompter)
+    assert out.manifest is not None
+    after = next(s for s in out.manifest.sources if s.revision == "B")
+    assert (after.supersedes, after.supersedes_provenance) == (before.supersedes, before.supersedes_provenance)
+    assert not any("which one is the latest" in q.question for q in prompter.log)
+    assert out.manifest.package.vendor_prefixes == ["REG_FKAFE_", "REG_FKGPIO_"]  # earlier confirmation kept

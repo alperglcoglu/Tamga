@@ -1,4 +1,4 @@
-"""Tests of the project config model and the config loader (paths, packages, tools, FTS5)."""
+"""Tests of the project config model and the config loader (paths, packages, tools, search providers)."""
 
 from __future__ import annotations
 
@@ -10,20 +10,30 @@ from pydantic import ValidationError
 
 from tamga.constants import CONFIG_FILENAME
 from tamga.core.config import ProjectConfig, VersionPolicy
-from tamga.core.config_loader import Fts5Probe, check_config
+from tamga.core.config_loader import check_config
 from tamga.core.errors import ErrorCode
 from tamga.core.exit_codes import ExitCode
-from tests.factories import FakeTools, fts5_ok, manifest, mcu_device, project_config, write_package, write_project
+from tamga.core.search import ProviderHealth
+from tests.factories import (
+    FakeTools,
+    manifest,
+    mcu_device,
+    project_config,
+    search_ok,
+    search_with,
+    write_package,
+    write_project,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _check(
-    path: Path, tools: FakeTools | None = None, probe: Fts5Probe | None = None
+    path: Path, tools: FakeTools | None = None, health: ProviderHealth | None = None
 ) -> tuple[ExitCode, set[ErrorCode]]:
     t = tools or FakeTools()
-    p = probe or fts5_ok()
-    report = check_config(path, which=t.which, run=t.run, fts5_probe=lambda: p)
+    providers = search_with(health) if health is not None else search_ok
+    report = check_config(path, which=t.which, run=t.run, search_providers=providers)
     return report.exit_code, {i.code for i in report.errors}
 
 
@@ -35,7 +45,10 @@ def test_valid_config(tmp_path: Path) -> None:
 
 def test_repo_example_config_is_valid() -> None:
     report = check_config(
-        REPO_ROOT / CONFIG_FILENAME, which=FakeTools({"gcc": "13.1.0"}).which, run=FakeTools().run, fts5_probe=fts5_ok
+        REPO_ROOT / CONFIG_FILENAME,
+        which=FakeTools({"gcc": "13.1.0"}).which,
+        run=FakeTools().run,
+        search_providers=search_ok,
     )
     assert report.errors == []
     assert report.exit_code is ExitCode.OK
@@ -63,7 +76,7 @@ def test_unknown_key_rejected(tmp_path: Path) -> None:
 def test_nonexistent_include_dir(tmp_path: Path) -> None:
     cfg = project_config(build={"include_dirs": ["does_not_exist"]})
     report = check_config(
-        write_project(tmp_path, cfg), which=FakeTools().which, run=FakeTools().run, fts5_probe=fts5_ok
+        write_project(tmp_path, cfg), which=FakeTools().which, run=FakeTools().run, search_providers=search_ok
     )
     assert report.exit_code is ExitCode.INVALID_INPUT
     assert any(i.location == "build.include_dirs.0" for i in report.errors)
@@ -100,7 +113,7 @@ def test_multiple_packages_and_toolchains(tmp_path: Path) -> None:
         ],
     )
     tools = FakeTools({"gcc": "13.1.0", "arm-none-eabi-gcc": "12.3.1"})
-    report = check_config(write_project(tmp_path, cfg), which=tools.which, run=tools.run, fts5_probe=fts5_ok)
+    report = check_config(write_project(tmp_path, cfg), which=tools.which, run=tools.run, search_providers=search_ok)
     assert report.exit_code is ExitCode.OK, [i.render() for i in report.issues]
     assert {p.manifest.package.id for p in report.packages} == {"fake_ic", "fake_mcu"}
     assert [t.name for t in report.tools] == ["toolchain host", "toolchain target"]
@@ -121,7 +134,7 @@ def test_optional_toolchain_missing_is_warning(tmp_path: Path) -> None:
         ]
     )
     report = check_config(
-        write_project(tmp_path, cfg), which=FakeTools().which, run=FakeTools().run, fts5_probe=fts5_ok
+        write_project(tmp_path, cfg), which=FakeTools().which, run=FakeTools().run, search_providers=search_ok
     )
     assert report.exit_code is ExitCode.OK
     assert any(i.code is ErrorCode.TOOLCHAIN_MISSING for i in report.issues)
@@ -135,7 +148,7 @@ def test_version_policy_defaults_to_warn() -> None:
 def test_version_mismatch_with_warn_policy_is_warning(tmp_path: Path) -> None:
     cfg = project_config(toolchains=[{"id": "host", "kind": "gcc", "role": "host", "version": ">=14"}])
     t = FakeTools()
-    report = check_config(write_project(tmp_path, cfg), which=t.which, run=t.run, fts5_probe=fts5_ok)
+    report = check_config(write_project(tmp_path, cfg), which=t.which, run=t.run, search_providers=search_ok)
     assert report.exit_code is ExitCode.OK
     warnings = [i for i in report.issues if i.code is ErrorCode.TOOLCHAIN_VERSION_MISMATCH]
     assert len(warnings) == 1 and "13.1.0" in warnings[0].message
@@ -230,18 +243,33 @@ def test_rules_come_from_config() -> None:
 
 
 def test_fts5_missing_reports_tool_exit(tmp_path: Path) -> None:
-    probe = Fts5Probe(fts5=False, trigram=False, sqlite_version="0.0.1", error="no such module: fts5")
-    code, errors = _check(write_project(tmp_path), probe=probe)
+    health = ProviderHealth(provider_id="fts5", available=False, reason="no such module: fts5")
+    code, errors = _check(write_project(tmp_path), health=health)
     assert code is ExitCode.EXTERNAL_TOOL_MISSING
     assert errors == {ErrorCode.CAPABILITY_MISSING}
 
 
 def test_trigram_missing_is_warning(tmp_path: Path) -> None:
-    probe = Fts5Probe(fts5=True, trigram=False, sqlite_version="0.0.1")
+    health = ProviderHealth(provider_id="fts5", available=True, warnings=["no trigram tokenizer"])
     t = FakeTools()
-    report = check_config(write_project(tmp_path), which=t.which, run=t.run, fts5_probe=lambda: probe)
+    report = check_config(write_project(tmp_path), which=t.which, run=t.run, search_providers=search_with(health))
     assert report.exit_code is ExitCode.OK
     assert any(i.code is ErrorCode.CAPABILITY_MISSING for i in report.issues)
+
+
+def test_unregistered_search_provider_is_capability_missing(tmp_path: Path) -> None:
+    t = FakeTools()
+    report = check_config(write_project(tmp_path), which=t.which, run=t.run, search_providers=dict)
+    assert report.exit_code is ExitCode.EXTERNAL_TOOL_MISSING
+    assert [(i.code, i.location) for i in report.errors] == [(ErrorCode.CAPABILITY_MISSING, "search.providers.0")]
+    assert "no search provider registered as 'fts5'" in report.errors[0].message
+
+
+def test_default_search_providers_come_from_entry_points(tmp_path: Path) -> None:
+    t = FakeTools()
+    report = check_config(write_project(tmp_path), which=t.which, run=t.run)
+    assert [h.provider_id for h in report.search] == ["fts5"]
+    assert report.search[0].available
 
 
 def test_yaml_roundtrip_of_model(tmp_path: Path) -> None:

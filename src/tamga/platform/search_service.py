@@ -90,9 +90,10 @@ def search_packages(
             return SearchOutcome(envelope)
         extra: list[EnvelopeWarning] = []
         for pkg, prov in providers:
-            if not prov.health().available:
+            health = prov.health()
+            if not health.available:
                 continue
-            for w in prov.warnings():
+            for w in health.warnings:
                 extra.append(EnvelopeWarning(code=ErrorCode.CAPABILITY_MISSING, message=w, component=prov.provider_id))
             for doc_id, heads in sorted(prov.revisions.ambiguous(prov.revisions_by_document(filters)).items()):
                 if filters.revision is None:

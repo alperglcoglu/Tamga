@@ -39,7 +39,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tamga.core.config_loader import Fts5Probe, probe_fts5
 from tamga.core.documents import DocumentChunk
 from tamga.core.enums import MATCH_KIND_SUBRANK, MATCH_KIND_TIER, MATCH_TIER_RANK, MatchKind, MatchTier, SourceKind
 from tamga.core.identifiers import (
@@ -60,6 +59,7 @@ from tamga.core.search import (
     SearchFilters,
     UpsertReport,
 )
+from tamga.search.fts5_probe import Fts5Probe, probe_fts5
 from tamga.search.query import QueryTerm, TermKind, fts_words, split_query
 from tamga.search.revisions import RevisionIndex
 from tamga.sources.documents.text import count_occurrences
@@ -132,7 +132,7 @@ class Fts5SearchProvider:
 
     def __init__(
         self,
-        db_path: Path | str,
+        db_path: Path | str = ":memory:",
         *,
         provider_id: str = PROVIDER_ID,
         rules: IdentifierRules = NO_RULES,
@@ -196,7 +196,7 @@ class Fts5SearchProvider:
             self._db()
         except RuntimeError as exc:
             return ProviderHealth(provider_id=self._id, available=False, reason=str(exc))
-        return ProviderHealth(provider_id=self._id, available=True)
+        return ProviderHealth(provider_id=self._id, available=True, warnings=self.warnings())
 
     @property
     def revisions(self) -> RevisionIndex:

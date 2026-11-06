@@ -241,3 +241,15 @@ def test_coverage_shows_exact_and_cited_only(fake_package_root: Path) -> None:
     assert result.exit_code == ExitCode.OK
     assert "cited only: FKTEMPCON [FAKE-DS-0042 datasheet Rev. B, s. 10, Bölüm 6.2, Tablo 17]" in result.output
     assert "bus_protocol facts not in any source: phases, spi_mode, max_clock_hz" in result.output
+
+
+def test_cited_only_entry_explains_its_missing_block(fake_package_root: Path) -> None:
+    from tamga.platform.check import DOCUMENT_ONLY
+
+    report = check_package(fake_package_root)
+    assert report.coverage is not None
+    [cited] = [e for e in report.coverage.entries if e.level.value == "cited_only"]
+    assert (cited.register_name, cited.block, cited.unassigned_reason) == ("FKTEMPCON", None, DOCUMENT_ONLY)
+    assert all(
+        e.block is not None and e.unassigned_reason is None for e in report.coverage.entries if e.level.value == "exact"
+    )

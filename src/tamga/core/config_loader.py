@@ -7,11 +7,12 @@ Layer: core (the only complete implementation of Phase 1). Steps:
 3. Load each referenced platform package's ``platform.yaml``, check the selected
    device/board exist and that its ``core_api_version`` range accepts this Core.
 4. Check external tools (toolchains, enabled analyzers): presence and version range.
-5. Probe SQLite FTS5 by creating and querying a real in-memory FTS5 table (and separately
-   the trigram tokenizer) instead of trusting the SQLite version number.
+5. Ask every configured search provider for its ``health()``: the providers are the ones
+   registered in the ``search_providers`` entry point group (Core knows no engine); a missing or
+   unavailable provider is an error, a degraded one (``health().warnings``) a warning.
 
 Every problem becomes a :class:`ConfigIssue`; :attr:`ConfigReport.exit_code` maps them to
-the CLI exit codes. External effects (PATH lookup, subprocess, FTS5 probe) are injectable
+the CLI exit codes. External effects (PATH lookup, subprocess, search providers) are injectable
 for tests.
 """
 
@@ -19,9 +20,8 @@ from __future__ import annotations
 
 import re
 import shutil
-import sqlite3
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -32,10 +32,12 @@ from packaging.version import InvalidVersion
 from pydantic import ValidationError
 
 from tamga.constants import CORE_API_VERSION, PLATFORM_MANIFEST_FILENAME
-from tamga.core.config import ProjectConfig, SearchProviderKind, VersionPolicy
+from tamga.core.config import ProjectConfig, VersionPolicy
 from tamga.core.errors import DEFAULT_HINTS, ErrorCode
 from tamga.core.exit_codes import ExitCode
 from tamga.core.platform_package import PlatformManifest, version_in_range
+from tamga.core.registry import discover_search_providers
+from tamga.core.search import ProviderHealth, SearchProvider
 from tamga.core.structured_log import LogEvent, log_event
 
 _VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?)")
@@ -74,16 +76,6 @@ class ConfigIssue:
 
 
 @dataclass(frozen=True)
-class Fts5Probe:
-    """Result of probing SQLite FTS5 support."""
-
-    fts5: bool
-    trigram: bool
-    sqlite_version: str
-    error: str | None = None
-
-
-@dataclass(frozen=True)
 class ToolCheck:
     """Result of checking one external tool."""
 
@@ -113,7 +105,7 @@ class ConfigReport:
     config: ProjectConfig | None = None
     packages: list[LoadedPackage] = field(default_factory=list)
     tools: list[ToolCheck] = field(default_factory=list)
-    fts5: Fts5Probe | None = None
+    search: list[ProviderHealth] = field(default_factory=list)
     issues: list[ConfigIssue] = field(default_factory=list)
 
     def error(self, code: ErrorCode, message: str, location: str = "", hint: str = "") -> None:
@@ -142,34 +134,7 @@ class ConfigReport:
 
 WhichFn = Callable[[str], str | None]
 RunFn = Callable[[Sequence[str], float], str]
-ProbeFn = Callable[[], Fts5Probe]
-
-
-def probe_fts5() -> Fts5Probe:
-    """Create and query real in-memory FTS5 tables (default and trigram tokenizer)."""
-    version = sqlite3.sqlite_version
-    try:
-        con = sqlite3.connect(":memory:")
-    except sqlite3.Error as exc:
-        return Fts5Probe(False, False, version, f"sqlite unavailable: {exc}")
-    try:
-        try:
-            con.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
-            con.execute("INSERT INTO probe(body) VALUES ('alpha beta gamma')")
-            rows = con.execute("SELECT rowid FROM probe WHERE probe MATCH 'beta'").fetchall()
-            fts5 = len(rows) == 1
-        except sqlite3.Error as exc:
-            return Fts5Probe(False, False, version, f"fts5 unavailable: {exc}")
-        try:
-            con.execute("CREATE VIRTUAL TABLE probe_tri USING fts5(body, tokenize='trigram')")
-            con.execute("INSERT INTO probe_tri(body) VALUES ('ABCD_EFGH')")
-            rows = con.execute("SELECT rowid FROM probe_tri WHERE probe_tri MATCH 'CD_EF'").fetchall()
-            trigram = len(rows) == 1
-        except sqlite3.Error:
-            trigram = False
-        return Fts5Probe(fts5, trigram, version)
-    finally:
-        con.close()
+SearchProvidersFn = Callable[[], Mapping[str, SearchProvider]]
 
 
 def _default_run(cmd: Sequence[str], timeout: float) -> str:
@@ -407,23 +372,28 @@ def _check_tools(report: ConfigReport, cfg: ProjectConfig, base: Path, which: Wh
         )
 
 
-def _check_search(report: ConfigReport, cfg: ProjectConfig, probe: ProbeFn) -> None:
-    if SearchProviderKind.FTS5 not in cfg.search.providers:
+def _check_search(report: ConfigReport, cfg: ProjectConfig, providers_fn: SearchProvidersFn) -> None:
+    try:
+        providers = providers_fn()
+    except Exception as exc:  # a broken plugin must not crash check-config
+        report.error(ErrorCode.CAPABILITY_MISSING, f"cannot load search providers: {exc}", "search.providers")
         return
-    result = probe()
-    report.fts5 = result
-    if not result.fts5:
-        report.error(
-            ErrorCode.CAPABILITY_MISSING,
-            f"SQLite {result.sqlite_version} has no usable FTS5: {result.error or 'probe failed'}",
-            "search.providers",
-        )
-    elif not result.trigram:
-        report.warn(
-            ErrorCode.CAPABILITY_MISSING,
-            f"SQLite {result.sqlite_version} FTS5 has no trigram tokenizer; partial identifier search degrades",
-            "search.providers",
-        )
+    for i, kind in enumerate(cfg.search.providers):
+        loc = f"search.providers.{i}"
+        provider = providers.get(kind.value)
+        if provider is None:
+            report.error(ErrorCode.CAPABILITY_MISSING, f"no search provider registered as {kind.value!r}", loc)
+            continue
+        health = provider.health()
+        report.search.append(health)
+        if not health.available:
+            report.error(
+                ErrorCode.CAPABILITY_MISSING,
+                f"search provider {kind.value!r} unavailable: {health.reason or 'no reason given'}",
+                loc,
+            )
+        for w in health.warnings:
+            report.warn(ErrorCode.CAPABILITY_MISSING, f"search provider {kind.value!r}: {w}", loc)
 
 
 def check_config(
@@ -431,12 +401,12 @@ def check_config(
     *,
     which: WhichFn | None = None,
     run: RunFn | None = None,
-    fts5_probe: ProbeFn | None = None,
+    search_providers: SearchProvidersFn | None = None,
 ) -> ConfigReport:
     """Load ``config_path`` and run every check; never raises for user errors."""
     which = which or shutil.which
     run = run or _default_run
-    fts5_probe = fts5_probe or probe_fts5
+    search_providers = search_providers or discover_search_providers
     report = ConfigReport(config_path=config_path)
     if not config_path.is_file():
         report.error(ErrorCode.CONFIG_INVALID, f"config file not found: {config_path}")
@@ -459,7 +429,7 @@ def check_config(
     _check_paths(report, cfg, base)
     _check_packages(report, cfg, base)
     _check_tools(report, cfg, base, which, run)
-    _check_search(report, cfg, fts5_probe)
+    _check_search(report, cfg, search_providers)
     log_event(
         LogEvent.CONFIG_CHECK,
         "config checked",

@@ -22,7 +22,6 @@ from tamga.core.provenance import DocumentProvenance, LineRange
 from tamga.core.register_json import DatasheetReference, RegisterJsonDocument
 from tamga.core.registers import FieldDefinition, RegisterAddress, RegisterDefinition
 from tamga.core.structured_log import log_source_access
-from tamga.sources.registers.hints import SourceHints
 
 
 def _line_of(lines: list[str], name: str, start: int) -> int:
@@ -49,10 +48,6 @@ class RegisterJsonParser:
             return 0.95 if "schema_version" in data else 0.85
         return 0.0
 
-    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
-        """Validate and convert; a schema violation raises ``ValueError`` with the location."""
-        return self.parse_with_hints(path, context)[0]
-
     def _prov(self, context: ParseContext, line: int, ref: DatasheetReference) -> DocumentProvenance:
         return DocumentProvenance(
             source_kind=SourceKind.REGISTER_JSON,
@@ -65,8 +60,8 @@ class RegisterJsonParser:
             table=ref.table,
         )
 
-    def parse_with_hints(self, path: Path, context: ParseContext) -> tuple[RegisterParseResult, SourceHints]:
-        """Parse ``path``; register_json defines no hints."""
+    def parse(self, path: Path, context: ParseContext) -> RegisterParseResult:
+        """Validate and convert; a schema violation raises ``ValueError`` with the location."""
         text = path.read_text(encoding="utf-8")
         log_source_access(context.relative_path, lines=(1, text.count("\n") + 1))
         try:
@@ -119,4 +114,4 @@ class RegisterJsonParser:
                     provenance=self._prov(context, line, entry.datasheet),
                 )
             )
-        return RegisterParseResult(registers=registers), SourceHints()
+        return RegisterParseResult(registers=registers)

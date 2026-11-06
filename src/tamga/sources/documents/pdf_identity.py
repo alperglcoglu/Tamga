@@ -5,10 +5,10 @@ Layer: sources/documents. Used by ``platform init`` to propose the ``kind``, ``d
 explicit label (``Document Number: X``, ``Rev. B``) or from a single, unambiguous kind phrase in
 the title is certain; anything else (a part number guessed from the title, a kind phrase that
 competes with another one, the file name) is not, and init asks the user (or records the
-assumption with ``--non-interactive``).
+assumption with ``--non-interactive``). A kind already recorded in ``platform.yaml`` reaches the
+parser through ``ParseContext.source_kind`` and is never re-guessed.
 
-Kind phrases (first match per phrase group; a *user guide* has no dedicated source kind and maps
-to ``pdf_other`` with ``label='user guide'``):
+Kind phrases (first match per phrase group):
 
 | Kind | Phrases |
 |---|---|
@@ -34,7 +34,7 @@ _KIND_PATTERNS: list[tuple[SourceKind, str, re.Pattern[str]]] = [
     (SourceKind.PDF_ERRATA, "errata", re.compile(r"\berrata\b|silicon anomal|anomaly list", re.I)),
     (SourceKind.PDF_APP_NOTE, "app note", re.compile(r"application note|\bAN-\d+\b", re.I)),
     (SourceKind.PDF_REFERENCE_MANUAL, "reference manual", re.compile(r"reference manual", re.I)),
-    (SourceKind.PDF_OTHER, "user guide", re.compile(r"user'?s? guide|\bUG-\d+\b", re.I)),
+    (SourceKind.PDF_USER_GUIDE, "user guide", re.compile(r"user'?s? guide|\bUG-\d+\b", re.I)),
     (SourceKind.PDF_DATASHEET, "datasheet", re.compile(r"\bdata\s?sheet\b", re.I)),
 ]
 
