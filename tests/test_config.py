@@ -9,7 +9,7 @@ import yaml
 from pydantic import ValidationError
 
 from tamga.constants import CONFIG_FILENAME
-from tamga.core.config import ProjectConfig
+from tamga.core.config import ProjectConfig, VersionPolicy
 from tamga.core.config_loader import Fts5Probe, check_config
 from tamga.core.errors import ErrorCode
 from tamga.core.exit_codes import ExitCode
@@ -127,11 +127,31 @@ def test_optional_toolchain_missing_is_warning(tmp_path: Path) -> None:
     assert any(i.code is ErrorCode.TOOLCHAIN_MISSING for i in report.issues)
 
 
-def test_toolchain_version_out_of_range(tmp_path: Path) -> None:
+def test_version_policy_defaults_to_warn() -> None:
+    cfg = ProjectConfig.model_validate(project_config())
+    assert cfg.toolchains[0].version_policy is VersionPolicy.WARN
+
+
+def test_version_mismatch_with_warn_policy_is_warning(tmp_path: Path) -> None:
     cfg = project_config(toolchains=[{"id": "host", "kind": "gcc", "role": "host", "version": ">=14"}])
-    code, errors = _check(write_project(tmp_path, cfg))
+    t = FakeTools()
+    report = check_config(write_project(tmp_path, cfg), which=t.which, run=t.run, fts5_probe=fts5_ok)
+    assert report.exit_code is ExitCode.OK
+    warnings = [i for i in report.issues if i.code is ErrorCode.TOOLCHAIN_VERSION_MISMATCH]
+    assert len(warnings) == 1 and "13.1.0" in warnings[0].message
+
+
+def test_version_mismatch_with_block_policy_is_error(tmp_path: Path) -> None:
+    tc = {"id": "host", "kind": "gcc", "role": "host", "version": ">=14", "version_policy": "block"}
+    code, errors = _check(write_project(tmp_path, project_config(toolchains=[tc])))
     assert code is ExitCode.EXTERNAL_TOOL_MISSING
     assert errors == {ErrorCode.TOOLCHAIN_VERSION_MISMATCH}
+
+
+def test_invalid_version_policy_rejected() -> None:
+    tc = {"id": "host", "kind": "gcc", "role": "host", "version_policy": "ignore"}
+    with pytest.raises(ValidationError):
+        ProjectConfig.model_validate(project_config(toolchains=[tc]))
 
 
 def test_enabled_analyzer_missing(tmp_path: Path) -> None:

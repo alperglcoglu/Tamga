@@ -62,6 +62,17 @@ class ToolchainRole(StrEnum):
     TARGET = "target"
 
 
+class VersionPolicy(StrEnum):
+    """What a toolchain version outside the configured range means."""
+
+    WARN = "warn"
+    """compile_check still compiles; the envelope is ``partial`` with a warning and the real
+    version appears in the tool-run provenance. check-config reports a warning."""
+    BLOCK = "block"
+    """Compilation is blocked by the critical ``before_compile`` hook (Phase 4). check-config
+    reports an error (exit 3)."""
+
+
 class ToolchainConfig(TamgaModel):
     """One compiler; ``path`` defaults to the kind's executable on ``PATH``."""
 
@@ -70,6 +81,7 @@ class ToolchainConfig(TamgaModel):
     role: ToolchainRole
     path: Path | None = None
     version: str | None = Field(default=None, description="Accepted version range, e.g. '>=12,<15'.")
+    version_policy: VersionPolicy = VersionPolicy.WARN
     arch_flags: list[str] = Field(default_factory=list)
     required: bool = True
 

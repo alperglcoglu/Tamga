@@ -8,10 +8,22 @@ from __future__ import annotations
 
 import pytest
 
-from tamga.core.enums import MatchTier
-from tamga.core.identifiers import NO_RULES, IdentifierRules, match_tier, normalize, strip_prefix
+from tamga.core.enums import MatchKind, MatchTier
+from tamga.core.identifiers import (
+    INDEX_UNVERIFIED_WARNING,
+    NO_RULES,
+    AliasRule,
+    AliasTable,
+    IdentifierAlias,
+    IdentifierRules,
+    match_identifier,
+    match_tier,
+    normalize,
+    strip_prefix,
+)
 from tamga.core.platform_package import PlatformManifest
-from tests.factories import FAKE_PLACEHOLDERS, FAKE_VENDOR_PREFIXES, manifest
+from tamga.core.provenance import DerivedProvenance
+from tests.factories import FAKE_PLACEHOLDERS, FAKE_VENDOR_PREFIXES, header_prov, manifest, user_prov
 
 
 def package_rules(prefixes: list[str] | None = None, placeholders: list[str] | None = None) -> IdentifierRules:
@@ -56,9 +68,12 @@ def test_rule2_package_prefix_strips_to_normalized_never_exact() -> None:
 
 def test_rule2_core_strips_nothing_without_package_rules() -> None:
     assert strip_prefix(normalize("FAKEREG_CTRL0"), NO_RULES.vendor_prefixes) is None
-    assert match_tier("FAKEREG_CTRL0", "CTRL0") is None
+    # Without the package rule the name is only a token-boundary (reverse) partial match.
+    m = match_identifier("FAKEREG_CTRL0", "CTRL0")
+    assert m is not None and m.kind is MatchKind.PARTIAL_REVERSE
     # A prefix another package might use is not stripped either.
-    assert match_tier("REG_CTRL0", "CTRL0", VENDOR) is None
+    other = match_identifier("REG_CTRL0", "CTRL0", VENDOR)
+    assert other is not None and other.kind is MatchKind.PARTIAL_REVERSE
 
 
 def test_rule2_longest_package_prefix_wins() -> None:
@@ -119,3 +134,108 @@ def test_rule4_placeholder_combined_with_prefix() -> None:
 def test_rule5_token_subsequence_is_partial() -> None:
     assert match_tier("MODER", "GPIOA_MODER") is MatchTier.PARTIAL_IDENTIFIER
     assert match_tier("ODE", "GPIOA_MODER") is None
+
+
+def _kind(
+    query: str, candidate: str, rules: IdentifierRules = NO_RULES, aliases: AliasTable | None = None
+) -> MatchKind | None:
+    m = match_identifier(query, candidate, rules, aliases or AliasTable())
+    return None if m is None else m.kind
+
+
+def test_match_kinds_of_earlier_rules() -> None:
+    assert _kind("GPIOA_MODER", "GPIOA_MODER") is MatchKind.EXACT
+    assert _kind("GPIOA_MODER", "gpioa.moder") is MatchKind.NORMALIZED
+    assert _kind("FAKEREG_CTRL0", "CTRL0", VENDOR) is MatchKind.PREFIX_STRIPPED
+    assert _kind("GPIOx_MODER", "GPIOA_MODER", PLACEHOLDER) is MatchKind.PATTERN
+    assert _kind("MODER", "GPIOA_MODER") is MatchKind.PARTIAL_FORWARD
+
+
+# --- rule 6: reverse partial on token boundaries -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "candidate"),
+    [("TIM2_CR1", "CR1"), ("TIM2_CR1", "TIM2"), ("gpioa.moder", "MODER"), ("FAKE_BLK_CTRL_EN", "BLK_CTRL")],
+)
+def test_rule6_candidate_equal_to_query_token_run_is_reverse_partial(query: str, candidate: str) -> None:
+    m = match_identifier(query, candidate)
+    assert m is not None
+    assert (m.tier, m.kind) == (MatchTier.PARTIAL_IDENTIFIER, MatchKind.PARTIAL_REVERSE)
+
+
+@pytest.mark.parametrize("candidate", ["CR", "SR", "R1", "CR12", "SCR1", "CRC", "TIM", "IM2_CR1", "TIM2_C"])
+def test_rule6_short_names_inside_tokens_do_not_match(candidate: str) -> None:
+    assert match_identifier("TIM2_CR1", candidate) is None
+
+
+def test_rule6_short_query_noise() -> None:
+    # Short names only match whole tokens, in either direction.
+    candidates = ["USART_SR", "USART_ISR", "SRR", "SR1", "ADC_CR", "CRC_DR", "SCR", "CR"]
+    forward = [c for c in candidates if _kind("SR", c) is MatchKind.PARTIAL_FORWARD]
+    assert forward == ["USART_SR"]
+    reverse_hits = [c for c in candidates if _kind("ADC_CR_EN", c) is MatchKind.PARTIAL_REVERSE]
+    assert reverse_hits == ["ADC_CR", "CR"]
+
+
+def test_rule6_reverse_ranks_below_forward() -> None:
+    from tamga.core.enums import MATCH_KIND_SUBRANK
+
+    assert MATCH_KIND_SUBRANK[MatchKind.PARTIAL_FORWARD] > MATCH_KIND_SUBRANK[MatchKind.PARTIAL_REVERSE]
+
+
+# --- rule 7: bracket index without alias ---------------------------------------------
+
+
+@pytest.mark.parametrize("candidate", ["ECAP1", "ECAP0", "ECAP2", "ecap_1", "ECAP.1"])
+def test_rule7_bracket_index_is_only_partial_with_warning(candidate: str) -> None:
+    for q, c in (("ECAP[1]", candidate), (candidate, "ECAP[1]")):
+        m = match_identifier(q, c)
+        assert m is not None, (q, c)
+        assert (m.tier, m.kind) == (MatchTier.PARTIAL_IDENTIFIER, MatchKind.INDEX_UNVERIFIED)
+        assert m.warning == INDEX_UNVERIFIED_WARNING
+
+
+@pytest.mark.parametrize("candidate", ["ECAP3", "ECAP", "ECAP11", "EPWM1", "ECAP[2]"])
+def test_rule7_unrelated_indices_do_not_match(candidate: str) -> None:
+    assert match_identifier("ECAP[1]", candidate) is None
+
+
+def test_rule7_bracket_index_keeps_its_brackets_in_the_key() -> None:
+    assert normalize("ecap[1].ECCTL").key == "ECAP[1]_ECCTL"
+    assert _kind("ECAP[1]_ECCTL", "ecap[1].ecctl") is MatchKind.NORMALIZED
+    assert _kind("ECAP[1]_ECCTL", "ECAP1_ECCTL") is MatchKind.INDEX_UNVERIFIED
+
+
+# --- rule 8: source-defined alias -----------------------------------------------------
+
+
+def _svd_alias(alias: str = "ECAP[1]", canonical: str = "ECAP1") -> IdentifierAlias:
+    return IdentifierAlias(
+        alias=alias,
+        canonical=canonical,
+        rule=AliasRule.SVD_DIM_EXPANSION,
+        provenance=DerivedProvenance(rule="dim/dimIndex expansion", based_on=[header_prov(7, "svd/fake.h")]),
+    )
+
+
+def test_rule8_source_alias_makes_bracket_index_equivalent() -> None:
+    table = AliasTable([_svd_alias()])
+    for q, c in (("ECAP[1]", "ECAP1"), ("ecap1", "ECAP[1]")):
+        m = match_identifier(q, c, NO_RULES, table)
+        assert m is not None
+        assert (m.tier, m.kind) == (MatchTier.NORMALIZED_IDENTIFIER, MatchKind.ALIAS)
+        assert m.alias is not None and m.alias.rule is AliasRule.SVD_DIM_EXPANSION
+        assert m.warning is None
+
+
+def test_rule8_alias_does_not_spread_to_neighbour_indices() -> None:
+    table = AliasTable([_svd_alias()])
+    assert _kind("ECAP[1]", "ECAP2", aliases=table) is MatchKind.INDEX_UNVERIFIED
+
+
+def test_rule8_alias_requires_document_provenance() -> None:
+    with pytest.raises(ValueError, match="source document"):
+        IdentifierAlias(alias="ECAP[1]", canonical="ECAP1", rule=AliasRule.SOURCE_DECLARED, provenance=user_prov())
+    with pytest.raises(ValueError, match="differ"):
+        _svd_alias("ECAP1", "ECAP1")

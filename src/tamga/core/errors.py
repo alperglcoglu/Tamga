@@ -38,6 +38,7 @@ class ErrorCode(StrEnum):
     HOOK_BLOCKED = "HOOK_BLOCKED"
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     CITATION_MISSING = "CITATION_MISSING"
+    INDEX_MAPPING_UNVERIFIED = "INDEX_MAPPING_UNVERIFIED"
     NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
 
 
@@ -68,6 +69,10 @@ DEFAULT_HINTS: dict[ErrorCode, str] = {
     ErrorCode.HOOK_BLOCKED: "A hook blocked the action; address the hook message and evidence first.",
     ErrorCode.APPROVAL_REQUIRED: "Ask the user to approve the action, then retry.",
     ErrorCode.CITATION_MISSING: "Every value in the answer needs a source; call a tool that returns provenance.",
+    ErrorCode.INDEX_MAPPING_UNVERIFIED: (
+        "A bracket index (X[1]) was matched to a numbered name (X1) without a source-defined alias; "
+        "the index base differs between sources, so confirm the mapping in the documents before using it."
+    ),
     ErrorCode.NOT_IMPLEMENTED: "This feature is planned for a later phase; see the README roadmap.",
 }
 

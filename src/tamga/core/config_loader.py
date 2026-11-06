@@ -32,7 +32,7 @@ from packaging.version import InvalidVersion
 from pydantic import ValidationError
 
 from tamga.constants import CORE_API_VERSION, PLATFORM_MANIFEST_FILENAME
-from tamga.core.config import ProjectConfig, SearchProviderKind
+from tamga.core.config import ProjectConfig, SearchProviderKind, VersionPolicy
 from tamga.core.errors import DEFAULT_HINTS, ErrorCode
 from tamga.core.exit_codes import ExitCode
 from tamga.core.platform_package import PlatformManifest, version_in_range
@@ -330,6 +330,7 @@ def _check_tool(
     exe: str,
     required: bool,
     version_range: str | None,
+    version_blocks: bool,
     missing_code: ErrorCode,
     location: str,
     which: WhichFn,
@@ -344,10 +345,11 @@ def _check_tool(
         return
     version = _tool_version(run, resolved, timeout)
     ok = True
+    record_version = report.error if required and version_blocks else report.warn
     if version_range is not None:
         if version is None:
             ok = False
-            record(
+            record_version(
                 ErrorCode.TOOLCHAIN_VERSION_MISMATCH,
                 f"{name}: could not determine version",
                 location,
@@ -359,7 +361,7 @@ def _check_tool(
                 in_range = False
             if not in_range:
                 ok = False
-                record(
+                record_version(
                     ErrorCode.TOOLCHAIN_VERSION_MISMATCH,
                     f"{name}: version {version} not in {version_range!r}",
                     location,
@@ -380,6 +382,7 @@ def _check_tools(report: ConfigReport, cfg: ProjectConfig, base: Path, which: Wh
             exe=_exe(tc.path, tc.executable()),
             required=tc.required,
             version_range=tc.version,
+            version_blocks=tc.version_policy is VersionPolicy.BLOCK,
             missing_code=ErrorCode.TOOLCHAIN_MISSING,
             location=f"toolchains.{i}",
             which=which,
@@ -395,6 +398,7 @@ def _check_tools(report: ConfigReport, cfg: ProjectConfig, base: Path, which: Wh
             exe=_exe(an.path, an.executable()),
             required=an.required,
             version_range=None,
+            version_blocks=False,
             missing_code=ErrorCode.ANALYZER_MISSING,
             location=f"analysis.analyzers.{i}",
             which=which,

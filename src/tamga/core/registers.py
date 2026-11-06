@@ -16,7 +16,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import Field, model_validator
 
 from tamga.core.base import TamgaModel
-from tamga.core.identifiers import IdentifierRules
+from tamga.core.identifiers import IdentifierAlias, IdentifierRules
 from tamga.core.platform_package import SourceEntry
 from tamga.core.provenance import Provenance
 
@@ -188,6 +188,9 @@ class IdentifierVocabulary(TamgaModel):
     package_id: str
     names: frozenset[str] = Field(default_factory=frozenset)
     rules: IdentifierRules = Field(default_factory=IdentifierRules)
+    aliases: tuple[IdentifierAlias, ...] = Field(
+        default=(), description="Source-defined equivalences (e.g. SVD dim/dimIndex expansion)."
+    )
 
 
 class RegisterQueryResult(TamgaModel):
@@ -222,6 +225,14 @@ class RegisterDatabase(Protocol):
 
     def conflicts(self) -> Sequence[RegisterConflict]:
         """Every conflict recorded while merging sources."""
+        ...
+
+    def aliases(self, package_id: str) -> Sequence[IdentifierAlias]:
+        """Identifier equivalences defined by the sources (e.g. SVD dim expansion), with provenance.
+
+        Only source-defined equivalences are returned; a bracket index (``X[1]``) is never
+        assumed equal to a numbered name (``X1``) without one.
+        """
         ...
 
     def identifier_vocabulary(self, package_id: str) -> IdentifierVocabulary:

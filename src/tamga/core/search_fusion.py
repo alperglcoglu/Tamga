@@ -4,7 +4,9 @@ Layer: core (document side). Implements the DocumentIndex merge rules over any
 :class:`~tamga.core.search.SearchProvider` objects handed in by the caller; it never
 imports a concrete provider. Rules:
 
-1. Order by match tier first (exact > normalized > partial > lexical = semantic).
+1. Order by match tier first (exact > normalized > partial > lexical = semantic). Inside a
+   tier, the match kind orders sub-groups: forward partial > reverse partial > unverified
+   bracket index (``MATCH_KIND_SUBRANK``).
 2. Scores of different providers are never compared. Inside a tier, several providers are
    merged with Reciprocal Rank Fusion; a single provider keeps its own order.
 3. The same chunk from several providers becomes one result with the highest tier and the
@@ -14,6 +16,8 @@ imports a concrete provider. Rules:
    envelope is an error with ``SEARCH_UNAVAILABLE``.
 6. Moving a chunk that *defines* the identifier first inside its tier is a heuristic and is
    marked as such on the result.
+7. A result of kind ``index_unverified`` carries the "index mapping not verified" warning, and
+   the envelope gets an ``INDEX_MAPPING_UNVERIFIED`` warning naming the chunk.
 """
 
 from __future__ import annotations
@@ -23,9 +27,10 @@ from dataclasses import dataclass, field
 
 from tamga.constants import PACKAGE_VERSION, PRODUCT_NAME
 from tamga.core.documents import DocumentChunk
-from tamga.core.enums import MATCH_TIER_RANK, Confidence, Profile, ResultStatus
+from tamga.core.enums import MATCH_KIND_SUBRANK, MATCH_TIER_RANK, Confidence, MatchKind, Profile, ResultStatus
 from tamga.core.envelope import EnvelopeWarning, ResultEnvelope
 from tamga.core.errors import ErrorCode, ToolError
+from tamga.core.identifiers import INDEX_UNVERIFIED_WARNING
 from tamga.core.provenance import ToolRunProvenance, confidence_of
 from tamga.core.search import (
     ProviderAttribution,
@@ -46,16 +51,22 @@ class _Group:
     hits: list[ProviderHit] = field(default_factory=list)
 
     @property
-    def best_tier_rank(self) -> int:
-        return max(MATCH_TIER_RANK[h.match_tier] for h in self.hits)
+    def best_hit(self) -> ProviderHit:
+        return max(self.hits, key=lambda h: (*_order(h), -h.provider_rank))
 
     @property
-    def best_hit(self) -> ProviderHit:
-        return max(self.hits, key=lambda h: (MATCH_TIER_RANK[h.match_tier], -h.provider_rank))
+    def order(self) -> tuple[int, int]:
+        return _order(self.best_hit)
 
     @property
     def defines(self) -> bool:
         return any(h.defines_identifier for h in self.hits)
+
+
+def _order(h: ProviderHit) -> tuple[int, int]:
+    """(tier rank, sub-rank inside the tier); higher sorts first."""
+    sub = MATCH_KIND_SUBRANK[h.match_kind] if h.match_kind is not None else 0
+    return MATCH_TIER_RANK[h.match_tier], sub
 
 
 def fuse_hits(hits_by_provider: dict[str, list[ProviderHit]], limit: int) -> list[SearchResult]:
@@ -65,9 +76,9 @@ def fuse_hits(hits_by_provider: dict[str, list[ProviderHit]], limit: int) -> lis
         for h in hits:
             groups.setdefault(h.chunk_id, _Group()).hits.append(h)
 
-    tiers: dict[int, list[str]] = {}
+    tiers: dict[tuple[int, int], list[str]] = {}
     for chunk_id, g in groups.items():
-        tiers.setdefault(g.best_tier_rank, []).append(chunk_id)
+        tiers.setdefault(g.order, []).append(chunk_id)
 
     ordered: list[tuple[str, float | None, bool]] = []
     for tier_rank in sorted(tiers, reverse=True):
@@ -99,12 +110,15 @@ def fuse_hits(hits_by_provider: dict[str, list[ProviderHit]], limit: int) -> lis
                 chunk_id=cid,
                 rank=rank,
                 match_tier=best.match_tier,
+                match_kind=best.match_kind,
+                match_warning=INDEX_UNVERIFIED_WARNING if best.match_kind is MatchKind.INDEX_UNVERIFIED else None,
                 found_by=[
                     ProviderAttribution(
                         provider_id=h.provider_id,
                         provider_rank=h.provider_rank,
                         provider_score=h.provider_score,
                         match_tier=h.match_tier,
+                        match_kind=h.match_kind,
                     )
                     for h in sorted(g.hits, key=lambda h: h.provider_id)
                 ],
@@ -169,8 +183,18 @@ class FederatedDocumentIndex:
         results = fuse_hits(hits, limit)
         if filters.source_confidence is not None:
             results = [r for r in results if r.source_confidence is filters.source_confidence]
+        for r in results:
+            if r.match_kind is MatchKind.INDEX_UNVERIFIED:
+                warnings.append(
+                    EnvelopeWarning(
+                        code=ErrorCode.INDEX_MAPPING_UNVERIFIED,
+                        message=r.match_warning or INDEX_UNVERIFIED_WARNING,
+                        component=r.chunk_id,
+                    )
+                )
+        degraded = any(w.code is ErrorCode.PROVIDER_FAILED for w in warnings)
         return ResultEnvelope[SearchResult](
-            status=ResultStatus.PARTIAL if warnings else ResultStatus.OK,
+            status=ResultStatus.PARTIAL if degraded else ResultStatus.OK,
             confidence=Confidence.CITED,
             profile=self._profile,
             items=results,

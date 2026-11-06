@@ -82,7 +82,9 @@ def doc_search(params: DocSearchInput) -> DocSearchOutput:
 def compile_check(params: CompileCheckInput) -> CompileCheckOutput:
     """Compile C sources with one or more configured toolchains; results per toolchain.
 
-    Call after generating or editing C code and before presenting it as working.
+    Call after generating or editing C code and before presenting it as working. A compiler
+    whose version is outside the configured range still compiles: the envelope is ``partial``
+    with a version warning and the real version is in each result's tool-run provenance.
     """
     raise NotImplementedError(_PHASE_MSG)
 

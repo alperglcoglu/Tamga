@@ -129,3 +129,49 @@ MATCH_TIER_RANK: dict[MatchTier, int] = {
     MatchTier.SEMANTIC: 1,
 }
 """Higher ranks sort first. ``lexical`` and ``semantic`` share a tier by contract."""
+
+
+class MatchKind(StrEnum):
+    """Why an identifier matched; finer than :class:`MatchTier` and ordered inside a tier."""
+
+    EXACT = "exact"
+    """Identical text."""
+    NORMALIZED = "normalized"
+    """Same key after separator/case normalization."""
+    PREFIX_STRIPPED = "prefix_stripped"
+    """Same key after stripping a package-declared vendor prefix."""
+    PATTERN = "pattern"
+    """Placeholder pattern (package-declared letters) matched."""
+    ALIAS = "alias"
+    """Equivalence explicitly defined by a source (e.g. SVD dim/dimIndex expansion)."""
+    PARTIAL_FORWARD = "partial_forward"
+    """Query tokens are a contiguous run of the candidate's tokens."""
+    PARTIAL_REVERSE = "partial_reverse"
+    """Candidate tokens are a contiguous run of the query's tokens (token boundaries only)."""
+    INDEX_UNVERIFIED = "index_unverified"
+    """Bracket index vs. numbered name (``X[1]`` vs ``X1``) without a source-defined alias."""
+
+
+MATCH_KIND_TIER: dict[MatchKind, MatchTier] = {
+    MatchKind.EXACT: MatchTier.EXACT_IDENTIFIER,
+    MatchKind.NORMALIZED: MatchTier.NORMALIZED_IDENTIFIER,
+    MatchKind.PREFIX_STRIPPED: MatchTier.NORMALIZED_IDENTIFIER,
+    MatchKind.PATTERN: MatchTier.NORMALIZED_IDENTIFIER,
+    MatchKind.ALIAS: MatchTier.NORMALIZED_IDENTIFIER,
+    MatchKind.PARTIAL_FORWARD: MatchTier.PARTIAL_IDENTIFIER,
+    MatchKind.PARTIAL_REVERSE: MatchTier.PARTIAL_IDENTIFIER,
+    MatchKind.INDEX_UNVERIFIED: MatchTier.PARTIAL_IDENTIFIER,
+}
+"""Tier each match kind belongs to."""
+
+MATCH_KIND_SUBRANK: dict[MatchKind, int] = {
+    MatchKind.EXACT: 0,
+    MatchKind.NORMALIZED: 0,
+    MatchKind.PREFIX_STRIPPED: 0,
+    MatchKind.PATTERN: 0,
+    MatchKind.ALIAS: 0,
+    MatchKind.PARTIAL_FORWARD: 2,
+    MatchKind.PARTIAL_REVERSE: 1,
+    MatchKind.INDEX_UNVERIFIED: 0,
+}
+"""Order inside a tier (higher first): forward partial > reverse partial > unverified index."""

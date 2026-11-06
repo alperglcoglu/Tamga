@@ -1,9 +1,10 @@
 """Command-line interface (Typer) implementing the CLI contract table.
 
 Layer: application entry point (depends on core and tools). ``check-config`` is fully
-implemented in Phase 1; the other commands are registered skeletons that print a
-not-implemented message and exit with the matching code from
-:class:`~tamga.core.exit_codes.ExitCode`. All exits go through that enum.
+implemented in Phase 1 and ``platform list`` reads packages from a config. The other
+commands are registered skeletons that print a not-implemented message and exit with
+``ExitCode.NOT_IMPLEMENTED`` until their phase arrives; ``serve`` first validates the config
+and reports real config/tool errors with their own codes. All exits go through the enum.
 """
 
 from __future__ import annotations
@@ -32,9 +33,9 @@ def _exit(code: ExitCode) -> NoReturn:
     raise typer.Exit(code=int(code))
 
 
-def _not_implemented(command: str, phase: int, code: ExitCode) -> NoReturn:
+def _not_implemented(command: str, phase: int) -> NoReturn:
     typer.echo(f"{CLI_NAME} {command}: not implemented yet (planned for phase {phase}).", err=True)
-    _exit(code)
+    _exit(ExitCode.NOT_IMPLEMENTED)
 
 
 def _print_report(report: ConfigReport) -> None:
@@ -75,7 +76,7 @@ def platform_init(
     non_interactive: Annotated[bool, typer.Option("--non-interactive", help="Never ask questions.")] = False,
 ) -> None:
     """Build a platform package and its platform.yaml from a folder of documents."""
-    _not_implemented("platform init", 2, ExitCode.REQUIRED_INFO_UNRECOGNIZED)
+    _not_implemented("platform init", 2)
 
 
 @platform_app.command("check")
@@ -83,7 +84,7 @@ def platform_check(
     folder: Annotated[Path, typer.Argument(help="Platform package folder.")],
 ) -> None:
     """Check a platform package for conformance."""
-    _not_implemented("platform check", 2, ExitCode.CONFORMANCE_FAILED)
+    _not_implemented("platform check", 2)
 
 
 @platform_app.command("reindex")
@@ -91,7 +92,7 @@ def platform_reindex(
     folder: Annotated[Path, typer.Argument(help="Platform package folder.")],
 ) -> None:
     """Rebuild the package's document index."""
-    _not_implemented("platform reindex", 2, ExitCode.INDEXING_FAILED)
+    _not_implemented("platform reindex", 2)
 
 
 @platform_app.command("list")
@@ -126,7 +127,7 @@ def search_cmd(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Search the indexed package documents."""
-    _not_implemented("search", 2, ExitCode.SEARCH_UNAVAILABLE)
+    _not_implemented("search", 2)
 
 
 @app.command("serve")
@@ -138,4 +139,4 @@ def serve_cmd(
     if report.exit_code is not ExitCode.OK:
         _print_report(report)
         _exit(report.exit_code)
-    _not_implemented("serve", 3, ExitCode.INVALID_INPUT)
+    _not_implemented("serve", 3)

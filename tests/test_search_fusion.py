@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import pytest
+from pydantic import ValidationError
+
 from tamga.core.documents import DocumentChunk
-from tamga.core.enums import Confidence, MatchTier, Profile, ResultStatus
+from tamga.core.enums import Confidence, MatchKind, MatchTier, Profile, ResultStatus
 from tamga.core.errors import ErrorCode
+from tamga.core.identifiers import INDEX_UNVERIFIED_WARNING
 from tamga.core.search import (
     DocumentIndex,
     ProviderCapability,
@@ -21,7 +25,13 @@ from tests.factories import pdf_prov
 
 
 def hit(
-    provider: str, chunk: str, rank: int, tier: MatchTier, score: float = 1.0, defines: bool = False
+    provider: str,
+    chunk: str,
+    rank: int,
+    tier: MatchTier,
+    score: float = 1.0,
+    defines: bool = False,
+    kind: MatchKind | None = None,
 ) -> ProviderHit:
     """A fake hit; provenance page derived from the chunk name length (fake)."""
     return ProviderHit(
@@ -29,6 +39,7 @@ def hit(
         provider_score=score,
         provider_rank=rank,
         match_tier=tier,
+        match_kind=kind,
         chunk_id=chunk,
         provenance=pdf_prov(page=len(chunk) + 1),
         defines_identifier=defines,
@@ -183,3 +194,39 @@ def test_all_ok_is_status_ok() -> None:
         "q", SearchFilters(), 5
     )
     assert env.status is ResultStatus.OK and env.warnings == []
+
+
+P = MatchTier.PARTIAL_IDENTIFIER
+
+
+def test_reverse_partial_ranks_below_forward_partial_even_with_better_rank() -> None:
+    a = [
+        hit("a", "rev", 1, P, kind=MatchKind.PARTIAL_REVERSE),
+        hit("a", "idx", 2, P, kind=MatchKind.INDEX_UNVERIFIED),
+        hit("a", "fwd", 3, P, kind=MatchKind.PARTIAL_FORWARD),
+    ]
+    b = [hit("b", "rev2", 1, P, kind=MatchKind.PARTIAL_REVERSE)]
+    out = fuse_hits({"a": a, "b": b}, 10)
+    assert [r.chunk_id for r in out] == ["fwd", "rev", "rev2", "idx"]
+    assert all(r.match_tier is P for r in out)
+
+
+def test_reverse_partial_still_ranks_above_lexical() -> None:
+    out = fuse_hits(
+        {"a": [hit("a", "lex", 1, MatchTier.LEXICAL), hit("a", "rev", 2, P, kind=MatchKind.PARTIAL_REVERSE)]}, 10
+    )
+    assert [r.chunk_id for r in out] == ["rev", "lex"]
+
+
+def test_match_kind_must_belong_to_tier() -> None:
+    with pytest.raises(ValidationError, match="does not belong"):
+        hit("a", "c", 1, MatchTier.NORMALIZED_IDENTIFIER, kind=MatchKind.PARTIAL_REVERSE)
+
+
+def test_index_unverified_result_carries_warning_without_degrading_status() -> None:
+    provider = FakeProvider("a", [hit("a", "idx", 1, P, kind=MatchKind.INDEX_UNVERIFIED)])
+    env = FederatedDocumentIndex([provider]).search("ECAP[1]", SearchFilters(), 5)
+    assert env.status is ResultStatus.OK
+    assert env.items[0].match_kind is MatchKind.INDEX_UNVERIFIED
+    assert env.items[0].match_warning == INDEX_UNVERIFIED_WARNING
+    assert [(w.code, w.component) for w in env.warnings] == [(ErrorCode.INDEX_MAPPING_UNVERIFIED, "idx")]

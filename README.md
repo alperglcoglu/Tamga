@@ -227,15 +227,20 @@ Gereksinim: Python 3.11+, uv. Harici derleyiciler/analizörler yalnızca config'
 | Komut | Argümanlar | Başarı | Hata | Faz 1 durumu |
 |---|---|---|---|---|
 | `tamga check-config` | `<config.yaml>` | 0 | 2: geçersiz config, 3: eksik harici araç | **mevcut** |
-| `tamga platform init` | `<klasör> [--non-interactive]` | 0 | 2: geçersiz girdi, 4: tanınamayan zorunlu bilgi | planlanan (iskelet → 4) |
-| `tamga platform check` | `<klasör>` | 0 | 5: conformance hatası | planlanan (iskelet → 5) |
-| `tamga platform reindex` | `<klasör>` | 0 | 6: indeksleme hatası | planlanan (iskelet → 6) |
+| `tamga platform init` | `<klasör> [--non-interactive]` | 0 | 2: geçersiz girdi, 4: tanınamayan zorunlu bilgi | planlanan (Faz 2'ye kadar → 9) |
+| `tamga platform check` | `<klasör>` | 0 | 5: conformance hatası | planlanan (Faz 2'ye kadar → 9) |
+| `tamga platform reindex` | `<klasör>` | 0 | 6: indeksleme hatası | planlanan (Faz 2'ye kadar → 9) |
 | `tamga platform list` | `[--config <yaml>]` | 0 | — | config'teki paketleri listeler |
-| `tamga search` | `<sorgu> [--package] [--doc-type] [--doc-id] [--revision] [--section] [--source] [--json]` | 0 | 7: arama motoru kullanılamıyor | planlanan (iskelet → 7) |
-| `tamga serve` | `--config <yaml>` | 0 | 2, 3 | config'i doğrular; sunucu planlanan (iskelet → 2) |
+| `tamga search` | `<sorgu> [--package] [--doc-type] [--doc-id] [--revision] [--section] [--source] [--json]` | 0 | 7: arama motoru kullanılamıyor | planlanan (Faz 2'ye kadar → 9) |
+| `tamga serve` | `--config <yaml>` | 0 | 2, 3 | config'i doğrular (gerçek hatada 2/3); sunucu planlanan (Faz 3'e kadar → 9) |
 
 Tüm çıkışlar `tamga.core.exit_codes.ExitCode` üzerinden yapılır. Tire'li tek kelime komutlar
 (`platform-init` vb.) yoktur.
+
+**`9: NOT_IMPLEMENTED`** — sözleşmede tanımlı olup fazı henüz gelmemiş komutların ortak çıkış
+kodudur. Tablodaki hata kodları (2–7) yalnızca **gerçek hatalarda** kullanılır; bir iskelet
+komut bu kodlardan hiçbiriyle çıkmaz. `serve` önce config'i doğrular: config ya da araç hatası
+varsa 2/3, yoksa 9.
 
 Örnek çıktı (`uv run tamga check-config tamga.yaml`):
 
@@ -300,11 +305,16 @@ sources:
 aynı revizyonun iki kez geçmesi, döngü ve birden çok revizyonu olup en yenisi belirsiz kalan
 doküman. En yeni revizyonun arama filtresinde çözülmesi Faz 2'de yapılacak (planlanan).
 
-`tamga.yaml` bölümleri: `profile`, `package_paths`, `packages`, `toolchains`, `build`
+`tamga.yaml` bölümleri: `profile`, `package_paths`, `packages`, `toolchains` (toolchain başına
+`version_policy: warn | block`, varsayılan `warn`), `build`
 (compile_commands **veya** include + define), `codegen` (işlem seviyesinde port API: bir register
 okuma/yazma = tek port çağrısı = tek CS çevrimi; port durum kodu döner), `analysis`, `rules`,
 `hooks` (critical hata = BLOCK sabit; informational: continue | warn | block), `citation`
 (strict | warn), `search`, `limits`.
+
+`version_policy`: `warn` → `check-config` uyarı verir, `compile_check` derleyip `partial` döner;
+`block` → `check-config` hata verir (çıkış 3), derlemeyi engellemek Faz 4'teki kritik
+`before_compile` hook'unun işidir (Faz 1'de yalnızca şema alanı vardır).
 
 ## 8. Provenance ve sonuç zarfı
 
@@ -354,7 +364,8 @@ defteri yalnızca `pdf_*` türlerini kabul eder.
 **Birleştirme kuralları** (`tamga.core.search_fusion`, mevcut):
 
 1. Önce `match_tier`: `exact_identifier > normalized_identifier > partial_identifier > lexical`
-   (`semantic` ileride `lexical` ile aynı katmanda).
+   (`semantic` ileride `lexical` ile aynı katmanda). Katman içinde `match_kind` alt grupları
+   sıralar: `partial_forward > partial_reverse > index_unverified`; bu bir skor değil, kategoridir.
 2. Farklı sağlayıcıların skorları karşılaştırılmaz; aynı katmanda birden çok sağlayıcı varsa
    Reciprocal Rank Fusion (k = 60), tek sağlayıcıda kendi sırası.
 3. Aynı chunk tek sonuç olur; en yüksek katman korunur, bulan sağlayıcılar `found_by`'da listelenir.
@@ -362,6 +373,8 @@ defteri yalnızca `pdf_*` türlerini kabul eder.
 5. Bir sağlayıcı düşerse `status=partial` + uyarı; hiçbiri çalışmazsa `SEARCH_UNAVAILABLE`.
 6. Identifier'ı **tanımlayan** chunk'ın öne alınması `ranking_notes=[definition_priority]`,
    `ranking_confidence=heuristic` ile işaretlenir.
+7. `index_unverified` türündeki sonuç "index mapping not verified" uyarısını taşır; zarfa
+   `INDEX_MAPPING_UNVERIFIED` uyarısı eklenir (durum `ok` kalır, çünkü veri eksik değildir).
 
 Filtreler: paket, cihaz, doküman türü, doküman kimliği, revizyon, bölüm, kaynak dosya, kaynak
 güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
@@ -374,7 +387,16 @@ güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
 | 2 | **Paketin `platform.yaml`'da beyan ettiği** vendor önekleri atılır | paket `VNDR_` beyan ediyorsa: `VNDR_CTRL0` ~ `CTRL0` | `normalized`, asla `exact`; Core'da önek listesi yok, kural yoksa hiçbir şey atılmaz |
 | 3 | Dizi/örnek indeksleri asla atılmaz | `ECAP1` vs `ECAP` | eşleşme yok |
 | 4 | Yer tutuculu adlar desen olarak eşlenir (harfleri paket beyan eder) | paket `x` beyan ediyorsa: `GPIOx_MODER` ~ `GPIOA_MODER` | `normalized` (desen) |
-| 5 | Ardışık token alt dizisi | `MODER` ~ `GPIOA_MODER` | `partial` |
+| 5 | Sorgu, adayın ardışık token dizisi | `MODER` ~ `GPIOA_MODER` | `partial` / `partial_forward` |
+| 6 | Aday, sorgunun ardışık token dizisine **birebir** eşit (yalnızca token sınırları; sorgu `_ . -> ::` ve boşlukla bölünür) | `CR1` ~ `TIM2_CR1`; `CR`, `SR`, `SCR1`, `IM2_CR1` ≁ `TIM2_CR1` | `partial` / `partial_reverse`, 5'in altında sıralanır |
+| 7 | Köşeli parantezli indeks numaralı adla kendiliğinden eşdeğer **değildir** (indeks tabanı kaynağa göre değişir) | `ECAP[1]` ~ `ECAP1` / `ECAP0` / `ECAP2` / `ECAP_1` | en fazla `partial` / `index_unverified` + "index mapping not verified" uyarısı |
+| 8 | Eşdeğerliği **kaynak açıkça tanımlıyorsa** (ör. SVD `dim`/`dimIndex` genişletmesi) alias olarak kaydedilir | SVD `ECAP[1]` = `ECAP1` tanımlıyor | `normalized` / `alias`, alias'ın provenance'ıyla |
+
+Eşleşme sonucu (`IdentifierMatch`) katmanı ve türü (`MatchKind`) ayrı taşır. Kural 7, aynı
+numarayı ve komşularını (0- ve 1-tabanlı numaralama) kabul eder; daha uzak numaralar eşleşmez.
+Alias'lar (`IdentifierAlias`) yalnızca belge kökenli provenance ile kabul edilir (kullanıcı
+beyanı veya araç çıktısı alias tanımlayamaz) ve register tarafından `RegisterDatabase.aliases()`
+/ `IdentifierVocabulary.aliases` ile sunulur.
 
 ## 10. Tool, Hook ve Skill sözleşmeleri
 
@@ -387,6 +409,9 @@ güveni. Revizyon filtresi yoksa her dokümanın en yeni revizyonu.
   spi/i2c → config'teki işlem seviyesindeki port API'yi çağıran erişim fonksiyonları (register
   adresi, adres ve veri genişliğiyle; port durum kodu yukarı taşınır). HAL varsayılmaz.
 - `compile_check` aynı kodu birden çok toolchain ile derler; sonuç toolchain başınadır.
+  Toolchain sürümü config'teki aralığın dışındaysa derleme **yine yapılır**: zarf `partial` olur,
+  `TOOLCHAIN_VERSION_MISMATCH` uyarısı eklenir ve gerçek sürüm her sonucun `tool_run`
+  provenance'ında yer alır (`ToolchainCompileResult` gerçek sürümü zorunlu tutar).
 - `static_analyze` "kural kontrolü bulguları" döner; MISRA uygunluk sertifikası iddia etmez.
 - Profil davranışı: [docs/tool_profiles.md](docs/tool_profiles.md). Provenance hiçbir profilde
   çıkarılmaz.
@@ -507,7 +532,7 @@ Hedef akış (Faz 2'den itibaren; Faz 1'de yalnızca şema ve iskelet vardır):
    header'ları → `headers/`, datasheet / reference manual / errata / app note → `docs/`.
 2. `tamga platform init platforms/<yeni_paket>` çalıştırın. Init dosyaları tanır (uzantı, içerik
    imzası, parser skoru, PDF metadata), `platform.yaml`'ı üretir; kaynakta bulamadığı zorunlu
-   bilgileri sorar (`--non-interactive` ile sormaz, 4 ile çıkar). Kullanıcı yanıtları
+   bilgileri sorar (`--non-interactive` ile sormaz, tanınamayan zorunlu bilgi varsa 4 ile çıkar). Kullanıcı yanıtları
    `user_input` provenance'ıyla kaydedilir.
 3. `tamga platform check` ile conformance'ı, `tamga platform reindex` ile indeksi doğrulayın.
 4. Projenin `tamga.yaml`'ına paketi ve cihazı ekleyin, `tamga check-config` çalıştırın.
@@ -559,8 +584,9 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
    yalnızca uyarıdır (kısmi identifier araması zayıflar ama çalışır).
 7. **Toolchain/analizörde `required` alanı.** Örnek config'in hedef derleyicisi olmayan bir
    makinede de 0 dönebilmesi için; zorunlu olmayan eksik araç uyarıdır.
-8. **İskelet komutların çıkış kodları:** `platform init` → 4 (hiç parser yok, zorunlu bilgi
-   tanınamıyor), `check` → 5, `reindex` → 6, `search` → 7, `serve` → config geçerliyse 2.
+8. **Ayrı `NOT_IMPLEMENTED` (9) çıkış kodu.** Fazı gelmemiş komutların tümü (`serve` dahil) 9
+   ile çıkar; tablodaki 2–7 kodları yalnızca gerçek hataları ifade eder, böylece betikler
+   "henüz yok" ile "başarısız" durumunu ayırt edebilir.
 9. **Device uyumluluk kuralları katı:** `mcu` ⇒ `memory_mapped`, `peripheral_ic` ⇒ `spi|i2c`.
    Bellek eşlemeli harici entegreler "henüz desteklenmiyor, planlanan" mesajıyla reddedilir.
 10. **`register_json`'da sayfa = `pdf_page` veya `printed_page`'den en az biri.** İkisi de
@@ -581,15 +607,14 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 | "En yeni revizyon" nasıl belirlenir? | `platform.yaml`'da açık `supersedes` alanıyla | `SourceEntry.supersedes` + şema doğrulaması mevcut; arama filtresinde çözümleme Faz 2 |
 | Tamga skill uzantıları nerede durur? | Standart `metadata` haritasının altında, `tamga-` önekli, yalnızca string değerli | `SkillFrontmatter` + `TamgaSkillMetadata`; üst düzey uzantı anahtarları reddedilir |
 | Liste değerleri hangi biçimde yazılır? | `ad (argüman)`, virgülle ayrılmış (onaylandı) | Dilbilgisi §10'da; hatalar anahtar adı + sütun + sorunla raporlanır |
+| `partial_identifier` ters yönde de kısmi sayılmalı mı? | Evet, yalnızca token sınırlarında: aday, sorgunun ardışık token dizisine birebir eşitse | `MatchKind.PARTIAL_REVERSE`; katman içinde `partial_forward`'ın altında; `CR`/`SR` gibi kısa adların gürültü üretmediği testli (kural 6) |
+| Fazı gelmemiş komutlar hangi kodla çıkar? | Ayrı `NOT_IMPLEMENTED = 9`; tablodaki kodlar yalnızca gerçek hatalarda | `platform init/check/reindex`, `search`, `serve` → 9 (`serve` gerçek config/araç hatasında 2/3) |
+| Toolchain sürüm uyuşmazlığı engelleyici mi? | `compile_check` yine derler, `partial` + uyarı, gerçek sürüm provenance'ta; toolchain başına `version_policy: warn \| block` (varsayılan `warn`) | Şema alanı mevcut; `check-config` politikaya uyar; `block` engellemesi Faz 4 `before_compile` kritik hook'u |
+| `ECAP[1]`, `ECAP1` ile eşdeğer mi? | Otomatik değil; yalnızca kaynak açıkça tanımlıyorsa (ör. SVD dim/dimIndex) alias olarak, provenance'ıyla | `IdentifierAlias` + `AliasTable`; aksi halde en fazla `partial` / `index_unverified` + "index mapping not verified" uyarısı (kural 7–8) |
 
-### Açık kalan 4 soru
+### Açık kalanlar
 
-| # | Soru | Şu anki davranış |
-|---|---|---|
-| 1 | `partial_identifier` ters yönde de (aday sorgunun alt dizisi) kısmi sayılmalı mı? | Yalnızca sorgu → aday yönü: `MODER` ~ `GPIOA_MODER` kısmi, tersi eşleşmez |
-| 2 | `serve` iskeleti Faz 3'e kadar hangi kodla çıkmalı? | Config geçerliyse 2, config hatasında 2, eksik araçta 3 |
-| 3 | `compile_check`'te toolchain sürüm aralığı uyuşmazlığı Faz 3'te de engelleyici mi, yoksa uyarı mı? | `check-config`'te zorunlu toolchain için engelleyici (çıkış 3), `required: false` ise uyarı |
-| 4 | Köşeli parantezli indeksler (`ECAP[1]`) `ECAP1` ile eşdeğer mi sayılmalı? | `ECAP[1]` → `ECAP_1` anahtarı; `ECAP1` ile eşleşmez |
+Şu anda açık soru yoktur.
 
 ## 16. Doğrulanması gereken dış API noktaları (TODO(verify))
 

@@ -36,6 +36,7 @@ def test_exit_code_values_match_contract() -> None:
         "CONFORMANCE_FAILED": 5,
         "INDEXING_FAILED": 6,
         "SEARCH_UNAVAILABLE": 7,
+        "NOT_IMPLEMENTED": 9,
     }
 
 
@@ -78,39 +79,47 @@ def test_check_config_without_fts5(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    ("args", "code"),
+    "args",
     [
-        (["platform", "init", "somewhere"], ExitCode.REQUIRED_INFO_UNRECOGNIZED),
-        (["platform", "init", "somewhere", "--non-interactive"], ExitCode.REQUIRED_INFO_UNRECOGNIZED),
-        (["platform", "check", "somewhere"], ExitCode.CONFORMANCE_FAILED),
-        (["platform", "reindex", "somewhere"], ExitCode.INDEXING_FAILED),
-        (["search", "FAKE_REG"], ExitCode.SEARCH_UNAVAILABLE),
-        (
-            [
-                "search",
-                "FAKE_REG",
-                "--package",
-                "p",
-                "--doc-type",
-                "pdf_datasheet",
-                "--doc-id",
-                "d",
-                "--revision",
-                "Z",
-                "--section",
-                "1",
-                "--source",
-                "f.pdf",
-                "--json",
-            ],
-            ExitCode.SEARCH_UNAVAILABLE,
-        ),
+        ["platform", "init", "somewhere"],
+        ["platform", "init", "somewhere", "--non-interactive"],
+        ["platform", "check", "somewhere"],
+        ["platform", "reindex", "somewhere"],
+        ["search", "FAKE_REG"],
+        [
+            "search",
+            "FAKE_REG",
+            "--package",
+            "p",
+            "--doc-type",
+            "pdf_datasheet",
+            "--doc-id",
+            "d",
+            "--revision",
+            "Z",
+            "--section",
+            "1",
+            "--source",
+            "f.pdf",
+            "--json",
+        ],
     ],
 )
-def test_skeleton_commands_are_callable(args: list[str], code: ExitCode) -> None:
+def test_unimplemented_commands_exit_not_implemented(args: list[str]) -> None:
     result = runner.invoke(app, args)
-    assert result.exit_code == code, result.output
+    assert result.exit_code == ExitCode.NOT_IMPLEMENTED, result.output
     assert "not implemented" in result.output
+
+
+def test_contract_error_codes_are_not_used_for_unimplemented_commands() -> None:
+    import ast
+
+    import tamga.cli as cli_module
+
+    tree = ast.parse(Path(cli_module.__file__).read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_not_implemented"]
+    assert len(calls) == 5
+    assert all(len(c.args) == 2 for c in calls), "_not_implemented must not take an exit code"
 
 
 def test_platform_list_without_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,7 +140,7 @@ def test_serve_validates_config_first(tmp_path: Path) -> None:
     assert runner.invoke(app, ["serve", "--config", str(bad)]).exit_code == ExitCode.INVALID_INPUT
     good = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
     result = runner.invoke(app, ["serve", "--config", str(good)])
-    assert result.exit_code == ExitCode.INVALID_INPUT
+    assert result.exit_code == ExitCode.NOT_IMPLEMENTED
     assert "not implemented" in result.output
 
 

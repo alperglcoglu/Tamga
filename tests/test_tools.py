@@ -7,15 +7,20 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
+from tamga.core.enums import Confidence, Profile, ResultStatus
+from tamga.core.envelope import EnvelopeWarning
 from tamga.core.errors import ErrorCode
 from tamga.core.tool_names import ToolName
 from tamga.tools import server
 from tamga.tools.models import (
     CompileCheckInput,
+    CompileCheckOutput,
     RegisterGenerateHeaderInput,
     RegisterLookupInput,
+    ToolchainCompileResult,
     register_not_found_error,
 )
+from tests.factories import header_prov
 
 
 def test_every_tool_is_registered_with_its_contract_name() -> None:
@@ -48,3 +53,45 @@ def test_compile_check_accepts_several_toolchains() -> None:
         {"files": [{"path": "a.c", "content": "int x;"}], "toolchains": ["host", "target"]}
     )
     assert inp.toolchains == ["host", "target"]
+
+
+def _compile_result(**overrides: object) -> ToolchainCompileResult:
+    data: dict[str, object] = {
+        "toolchain_id": "host",
+        "success": True,
+        "duration_ms": 5,
+        "provenance": {"origin": "tool_run", "tool": "gcc", "version": "0.0.0-fake", "command_line": ["gcc", "a.c"]},
+    }
+    data.update(overrides)
+    return ToolchainCompileResult.model_validate(data)
+
+
+def test_version_mismatch_is_reported_partial_with_real_version() -> None:
+    item = _compile_result(expected_version=">=99", version_in_range=False)
+    env = CompileCheckOutput(
+        status=ResultStatus.PARTIAL,
+        confidence=Confidence.EXACT,
+        profile=Profile.STANDARD,
+        items=[item],
+        provenance=[item.provenance],
+        warnings=[
+            EnvelopeWarning(
+                code=ErrorCode.TOOLCHAIN_VERSION_MISMATCH, message="0.0.0-fake not in >=99", component="host"
+            )
+        ],
+    )
+    assert env.items[0].provenance.version == "0.0.0-fake"
+    assert env.items[0].success is True
+
+
+def test_compile_result_requires_tool_run_provenance_and_version() -> None:
+    with pytest.raises(ValidationError):
+        _compile_result(provenance=header_prov())
+    with pytest.raises(ValidationError, match="real compiler version"):
+        _compile_result(
+            expected_version=">=1",
+            version_in_range=True,
+            provenance={"origin": "tool_run", "tool": "gcc", "command_line": ["gcc"]},
+        )
+    with pytest.raises(ValidationError, match="together"):
+        _compile_result(expected_version=">=1")

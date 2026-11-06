@@ -13,10 +13,11 @@ from pydantic import Field, model_validator
 
 from tamga.core.base import TamgaModel
 from tamga.core.device import AccessModel, DeviceKind
-from tamga.core.enums import Confidence, MatchTier, Profile, SourceKind
+from tamga.core.enums import Confidence, MatchKind, MatchTier, Profile, SourceKind
 from tamga.core.envelope import ProvenancedItem, ResultEnvelope
 from tamga.core.errors import ErrorCode, ToolError
 from tamga.core.platform_package import CoverageSummary
+from tamga.core.provenance import ToolRunProvenance
 from tamga.core.registers import RegisterConflict, RegisterDefinition
 from tamga.core.search import SearchFilters, SearchResult
 from tamga.core.tool_names import ToolName
@@ -68,6 +69,8 @@ class RegisterLookupItem(ProvenancedItem):
     """One matching register definition, with how it matched and any conflicts."""
 
     match_tier: MatchTier
+    match_kind: MatchKind
+    match_warning: str | None = Field(default=None, description="e.g. 'index mapping not verified'.")
     definition: RegisterDefinition
     conflicts: list[RegisterConflict] = Field(default_factory=list)
 
@@ -180,12 +183,29 @@ class Diagnostic(TamgaModel):
 
 
 class ToolchainCompileResult(ProvenancedItem):
-    """Result for one toolchain; provenance is the exact compiler run."""
+    """Result for one toolchain; provenance is the exact compiler run with its real version.
+
+    A version outside the configured range does not stop compilation (policy ``warn``): the
+    result is still produced, ``version_in_range`` is false and the envelope is ``partial``
+    with a ``TOOLCHAIN_VERSION_MISMATCH`` warning. Blocking (policy ``block``) is the job of the
+    critical ``before_compile`` hook (Phase 4).
+    """
 
     toolchain_id: str
     success: bool
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     duration_ms: int = Field(ge=0)
+    expected_version: str | None = Field(default=None, description="Configured version range, if any.")
+    version_in_range: bool | None = Field(default=None, description="None when no range is configured.")
+    provenance: ToolRunProvenance
+
+    @model_validator(mode="after")
+    def _version_facts(self) -> ToolchainCompileResult:
+        if (self.expected_version is None) != (self.version_in_range is None):
+            raise ValueError("expected_version and version_in_range must be given together")
+        if self.expected_version is not None and self.provenance.version is None:
+            raise ValueError("the real compiler version must be recorded in the tool-run provenance")
+        return self
 
 
 # --- static_analyze ----------------------------------------------------------------

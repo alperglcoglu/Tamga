@@ -12,11 +12,11 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from tamga.core.base import TamgaModel
 from tamga.core.documents import DocumentChunk
-from tamga.core.enums import Confidence, MatchTier, SourceKind
+from tamga.core.enums import MATCH_KIND_TIER, Confidence, MatchKind, MatchTier, SourceKind
 from tamga.core.envelope import ProvenancedItem, ResultEnvelope
 from tamga.core.provenance import DocumentProvenance
 
@@ -57,11 +57,20 @@ class ProviderHit(TamgaModel):
     provider_score: float
     provider_rank: int = Field(ge=1)
     match_tier: MatchTier
+    match_kind: MatchKind | None = Field(
+        default=None, description="Why an identifier matched (orders hits inside a tier); None for text hits."
+    )
     chunk_id: str
     provenance: DocumentProvenance
     defines_identifier: bool = Field(
         default=False, description="Provider believes the chunk defines the queried identifier."
     )
+
+    @model_validator(mode="after")
+    def _kind_in_tier(self) -> ProviderHit:
+        if self.match_kind is not None and MATCH_KIND_TIER[self.match_kind] is not self.match_tier:
+            raise ValueError(f"match_kind {self.match_kind.value} does not belong to tier {self.match_tier.value}")
+        return self
 
 
 class ProviderHealth(TamgaModel):
@@ -126,6 +135,7 @@ class ProviderAttribution(TamgaModel):
     provider_rank: int
     provider_score: float
     match_tier: MatchTier
+    match_kind: MatchKind | None = None
 
 
 class SearchResult(ProvenancedItem):
@@ -134,6 +144,10 @@ class SearchResult(ProvenancedItem):
     chunk_id: str
     rank: int = Field(ge=1)
     match_tier: MatchTier
+    match_kind: MatchKind | None = None
+    match_warning: str | None = Field(
+        default=None, description="e.g. 'index mapping not verified' for kind index_unverified."
+    )
     found_by: list[ProviderAttribution] = Field(min_length=1)
     fusion_score: float | None = Field(
         default=None,
