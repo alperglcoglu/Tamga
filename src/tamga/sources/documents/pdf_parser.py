@@ -7,7 +7,7 @@ pypdf when PDFium is unavailable). Steps:
    identifiers broken at line ends rejoined.
 2. **Page mapping**: printed page per PDF page from the PDF's ``/PageLabels``; without labels
    from a page number in the header/footer lines (``12``, ``Page 12``, ``Page 12 of 140``,
-   ``Rev. C | Page 12 of 140``, roman numerals). Pages without a printed number keep only their
+   ``Rev. C | Page 12 of 140``, ``Rev. G | 12 of 142``, roman numerals). Pages without a printed number keep only their
    PDF page number and are reported.
 3. **Sections**: from the outline (bookmarks); without an outline from numbered heading lines
    (``3.2 Register Map``) whose numbers increase through the document.
@@ -17,7 +17,7 @@ pypdf when PDFium is unavailable). Steps:
 5. **Captions**: ``Table n``/``Figure n`` at a line start are recorded on the chunk.
 6. **Identifiers**: names from the package vocabulary, identifier-shaped tokens and upper-case
    names in defining contexts (``Name: X``, ``Table n. X Register``); a chunk
-   *defines* an identifier when the name appears in its section title, in a ``Table``/``Figure``
+   *defines* an identifier when a known name appears in its section title, any name in a ``Table``/``Figure``
    caption that talks about a register/bit field, in a ``Name: X`` line or in a heading line such
    as ``... Register—X`` / ``X Register``. This is a heuristic and is reported as such by search.
 """
@@ -62,6 +62,8 @@ _PAGE_PATTERNS = (
     re.compile(r"^(?:page\s+)?(?P<n>\d{1,4})(?:\s+of\s+\d{1,4})?$", re.I),
     re.compile(r"\bpage\s+(?P<n>\d{1,4})(?:\s+of\s+\d{1,4})?\b", re.I),
     re.compile(r"^(?P<n>[ivxlc]{1,7})$"),
+    # "analog.com Rev. G | 12 of 142": a "<n> of <total>" run ending a margin line
+    re.compile(r"(?:^|[|\s])(?P<n>\d{1,4})\s+of\s+\d{1,4}\s*$"),
 )
 _MARGIN_LINES = 3
 
@@ -248,7 +250,9 @@ def _defining_names(text: str, caption_lines: list[str]) -> list[str]:
     return [n for n in dict.fromkeys(names) if n.upper() == n and any(c.isalpha() for c in n)]
 
 
-def _defined(text: str, section_title: str | None, caption_lines: list[str], idents: list[str]) -> list[str]:
+def _defined(
+    text: str, section_title: str | None, caption_lines: list[str], idents: list[str], vocab: Vocabulary
+) -> list[str]:
     defined: list[str] = []
     defining_captions = [c for c in caption_lines if _DEFINING_CAPTION.search(c)]
     names = {m.group("name") for m in _NAME_LINE.finditer(text)}
@@ -259,7 +263,9 @@ def _defined(text: str, section_title: str | None, caption_lines: list[str], ide
             r"^" + re.escape(ident) + r"\s+Register\b|Register\s*[—–:-]\s*" + re.escape(ident) + r"$", re.I
         )
         if (
-            (section_title and word.search(section_title))
+            # a section title defines only names the package already knows (e.g. a block); part
+            # numbers or other words in a title ("... AD8233 FOR BIOIMPEDANCE") define nothing
+            (section_title and word.search(section_title) and vocab.knows(ident))
             or any(word.search(c) for c in defining_captions)
             or ident in names
             or any(heading.search(ln) for ln in lines)
@@ -359,7 +365,7 @@ class PdfDocumentParser:
                     figures=figures,
                     text=piece.text,
                     identifiers=idents,
-                    defined_identifiers=_defined(piece.text, title, caption_lines, idents),
+                    defined_identifiers=_defined(piece.text, title, caption_lines, idents, vocab),
                 )
             )
         return DocumentParseResult(chunks=chunks, page_mapping=mapping, warnings=warnings)

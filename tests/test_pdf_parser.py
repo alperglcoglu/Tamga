@@ -136,3 +136,30 @@ def test_long_piece_is_split_and_tiny_piece_merged(tmp_path: Path) -> None:
     assert (merged.pdf_pages.start, merged.pdf_pages.end) == (2, 3)
     assert merged.text.startswith("short\nmore intro text")
     assert result.chunks[-1].section_number == "2" and result.chunks[-1].pdf_pages.start == 4
+
+
+def test_vendor_footer_without_the_word_page(tmp_path: Path) -> None:
+    """Footer style of some vendor data sheets: ``example.com Rev. G | 12 of 142`` (no 'Page')."""
+    pages = [["FAKE Data Sheet", "cover"]] + [
+        ["Data Sheet FAKE-X", "SECTION", f"example.com Rev. G | {n} of 4", "body " * 40] for n in (2, 3, 4)
+    ]
+    result = PdfDocumentParser().parse(write_pdf(tmp_path / "f.pdf", SyntheticPdf(pages=pages)), VOCAB, ctx("f.pdf"))
+    assert result.page_mapping.method is PageLabelMethod.FOOTER_TEXT
+    assert [m.printed_label for m in result.page_mapping.pages] == [None, "2", "3", "4"]
+    assert result.page_mapping.unmapped_pdf_pages == [1]
+
+
+def test_section_title_defines_only_known_names(tmp_path: Path) -> None:
+    """A part number in a section title is not a definition; a known block name is."""
+    from tests.pdf_synth import Bookmark
+
+    pdf = write_pdf(
+        tmp_path / "t.pdf",
+        SyntheticPdf(
+            pages=[["Using FKGPIO with the FKX9000 sensor", "FKGPIO and FKX9000 are wired together. " * 5]],
+            outline=[Bookmark("Using FKGPIO with the FKX9000 sensor", 0)],
+        ),
+    )
+    chunk = PdfDocumentParser().parse(pdf, VOCAB, ctx("t.pdf")).chunks[0]
+    assert {"FKGPIO", "FKX9000"} <= set(chunk.identifiers)
+    assert chunk.defined_identifiers == ["FKGPIO"]

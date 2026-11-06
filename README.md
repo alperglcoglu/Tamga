@@ -697,7 +697,11 @@ SVD, register_json ve PDF parser'ları; pypdfium2/pypdf backend'leri; FTS5 sağl
 `MergedRegisterDatabase`; kapsama raporu; paket keşfi; conformance ve arama kalite testleri;
 `platforms/ad5941/` paketi (gerçek ADI header'ından: 10 blok, 203 register, 668 alan, 4 SPI komut
 kodu `exact`; register genişlikleri ve SPI modu/saat hızı kaynakta olmadığı için boş ve raporlu;
-header'ın `REG_<BLOK>_` önekleri onay bekleyen öneri olarak `platform.yaml` yorumunda).
+header'ın `REG_<BLOK>_` önekleri onay bekleyen öneri olarak `platform.yaml` yorumunda). Gerçek
+datasheet (Rev. G) ile: 140/142 sayfa basılı numarasıyla eşlendi; `AFECON` araması tanım sayfasını
+(`s. 25, Tablo 9`) ilk sırada döner; header'da olmayan 8 register (ör. `HSOSCCON`, `s. 135, Tablo 178`)
+`cited_only` olarak raporlanır; `max_clock_hz = 12.5 MHz` (`s. 104`) onay bekleyen öneridir; SPI
+modu datasheet'te açıkça yazılmadığı için boş kalır.
 
 Faz 1'de **mevcut** olanlar: tüm Pydantic modelleri ve Protocol'ler; `config_loader` ve
 `tamga check-config`; `platform list`; identifier normalizasyonu; arama sonuç birleştirme
@@ -804,5 +808,8 @@ Açık:
 
 - ADI header desenleri tek bir vendor header'ından (ad5940lib 0.2.1) çıkarıldı
   (`src/tamga/sources/registers/adi_header.py`); başka ADI header'larıyla doğrulanmalı.
-- Gerçek AD5941 datasheet'i bu ortamda indirilemedi (analog.com erişimi engelli); datasheet'li
-  entegrasyon testi `TAMGA_AD5941_HEADER` ve `TAMGA_AD5941_DATASHEET` verilince çalışır.
+- Gerçek AD5941 datasheet'i (Rev. G, 142 sayfa) ile doğrulandı: `TAMGA_AD5941_HEADER` ve
+  `TAMGA_AD5941_DATASHEET` verilince entegrasyon testi çalışır ve geçer. Datasheet'in gösterdiği ve
+  düzeltilen noktalar: altbilgi `analog.com Rev. G | 12 of 142` ("Page" kelimesi yok), outline
+  başlıkları numarasız, PDFium yumuşak tireyi `U+FFFE` olarak verir, bölüm başlıklarındaki parça
+  numaraları (`… AD8233 FOR BIOIMPEDANCE`) tanım değildir.

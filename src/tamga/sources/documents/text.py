@@ -3,7 +3,8 @@
 Layer: sources/documents. Used by the PDF document parser only.
 
 * :func:`normalize_text` repairs extraction artefacts: typographic ligatures (``ﬁ`` → ``fi``),
-  soft hyphens, zero-width characters, non-breaking spaces/hyphens and full-width underscores.
+  soft hyphens (a word they break at a line end is rejoined), zero-width characters,
+  non-breaking spaces/hyphens and full-width underscores.
 * :func:`join_split_identifiers` rejoins identifiers broken at a line end: a line ending in
   ``_`` continues on the next line (``FAKE_CTRL_`` + ``STATUS`` → ``FAKE_CTRL_STATUS``); a line
   ending in ``-`` is rejoined without the hyphen when the joined word is a known identifier or
@@ -41,8 +42,10 @@ _CHAR_MAP = {
     "‑": "-",  # non-breaking hyphen
     "＿": "_",  # full-width low line
     "‐": "-",
+    "\ufffe": "",  # PDFium marks a soft line-break hyphen with U+FFFE
 }
 _TRANS = str.maketrans(_CHAR_MAP)
+_SOFT_BREAK = re.compile("[\u00ad\ufffe][ \t]*\n[ \t]*")
 
 IDENT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?(?![A-Za-z0-9_\[])")
 _UNDERSCORE_BREAK = re.compile(r"([A-Za-z0-9]_)[ \t]*\n[ \t]*(?=[A-Za-z0-9])")
@@ -51,7 +54,12 @@ _UPPER_FRAGMENT = re.compile(r"^[A-Z0-9_]+$")
 
 
 def normalize_text(text: str) -> str:
-    """Replace ligatures and invisible/look-alike characters; keep line structure."""
+    """Replace ligatures and invisible/look-alike characters; keep line structure.
+
+    A soft hyphen at a line end (U+00AD, or U+FFFE as PDFium emits it) marks a word broken by
+    hyphenation, so the word is rejoined there (``elec<soft hyphen>\\ntrodes`` → ``electrodes``).
+    """
+    text = _SOFT_BREAK.sub("", text)
     return text.translate(_TRANS)
 
 

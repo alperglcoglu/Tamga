@@ -21,6 +21,11 @@ def test_ligatures_and_invisible_characters() -> None:
     assert normalize_text("FAKE­REG​_X Y‑Z＿W") == "FAKEREG_X Y-Z_W"
 
 
+def test_soft_hyphen_at_line_end_rejoins_the_word() -> None:
+    assert normalize_text("the elec\ufffe\ntrodes and elec\u00ad \n trodes") == "the electrodes and electrodes"
+    assert normalize_text("a\ufffeb") == "ab"  # mid-line marker is just dropped
+
+
 def test_underscore_split_is_joined() -> None:
     assert join_split_identifiers("set FKSEQ_\nTRIGSEL now", VOCAB) == "set FKSEQ_TRIGSEL now"
     assert join_split_identifiers("set FKSEQ_  \n  TRIGSEL", VOCAB) == "set FKSEQ_TRIGSEL"
