@@ -64,6 +64,9 @@ class SourceKind(StrEnum):
     C_HEADER = "c_header"
     REGISTER_JSON = "register_json"
     VENDOR_XML = "vendor_xml"
+    C_SOURCE = "c_source"
+    """Vendor reference code (e.g. a vendor driver ``.c``): yields no registers and is not searched;
+    only narrowly matched facts (register width rules) are read from it, fail-closed."""
     PDF_REFERENCE_MANUAL = "pdf_reference_manual"
     PDF_DATASHEET = "pdf_datasheet"
     PDF_ERRATA = "pdf_errata"
@@ -77,9 +80,14 @@ class SourceKind(StrEnum):
         return self.value.startswith("pdf_")
 
     @property
+    def is_reference_code(self) -> bool:
+        """True for vendor reference code, which is neither a register source nor a searched document."""
+        return self is SourceKind.C_SOURCE
+
+    @property
     def is_structural(self) -> bool:
         """True for register sources whose values are ``exact``."""
-        return not self.is_pdf
+        return not self.is_pdf and not self.is_reference_code
 
 
 PDF_KIND_LABELS: dict[SourceKind, str] = {

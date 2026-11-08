@@ -78,6 +78,7 @@ def test_init_interactive_prompts(tmp_path: Path) -> None:
             "yes",  # confirm the header's naming prefixes
             "yes",  # accept the cited SPI mode
             "no",  # reject the cited max clock
+            "no",  # reject the heuristic register widths (datasheet layout only)
         ]
     )
     result = runner.invoke(app, ["platform", "init", str(root)], input=answers + "\n")
@@ -88,11 +89,12 @@ def test_init_interactive_prompts(tmp_path: Path) -> None:
     device = manifest.devices[0]
     assert device.name is None and device.bus_protocol is not None
     assert device.bus_protocol.spi_mode is not None and device.bus_protocol.max_clock_hz is None
+    assert device.register_addressing is None or not device.register_addressing.data_width_overrides
 
 
 def test_interactive_invalid_choice_is_asked_again(tmp_path: Path) -> None:
     root = write_fake_package(tmp_path / "pkg", with_rev_a=False, with_app_note=False)
-    answers = "\n".join([DEVICE, "-", "chip", "peripheral_ic", "spi", "no", "no", "no"])
+    answers = "\n".join([DEVICE, "-", "chip", "peripheral_ic", "spi", "no", "no", "no", "no"])
     result = runner.invoke(app, ["platform", "init", str(root)], input=answers + "\n")
     assert result.exit_code == ExitCode.OK, result.output
     assert "please answer one of: mcu, peripheral_ic" in result.output

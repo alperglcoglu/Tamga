@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from enum import StrEnum
 from pathlib import PurePath
 from typing import Annotated, Generic, Literal, TypeVar
 
@@ -167,16 +168,50 @@ class ToolRunProvenance(TamgaModel):
         return f"araç: {name}: {' '.join(self.command_line)}"
 
 
+class DerivationMethod(StrEnum):
+    """How a derived value relates to its bases; decides the confidence it carries."""
+
+    COMPUTED = "computed"
+    """Computed from the bases by the rule; confidence is the weakest of the bases."""
+    CORROBORATED = "corroborated"
+    """Independent sources agree everywhere and the user confirmed: confidence ``exact``. Requires
+    document bases from at least two different files, a ``user_input`` confirmation among the bases
+    and no recorded conflict."""
+    HEURISTIC = "heuristic"
+    """Inferred from a regularity no source states explicitly: confidence ``heuristic``."""
+
+
 class DerivedProvenance(TamgaModel):
     """Information computed from other sourced information by a named rule."""
 
     origin: Literal["derived"] = "derived"
     rule: str = Field(min_length=1, description="Derivation rule, e.g. 'mask = (1<<width)-1 << pos'.")
     based_on: list[Provenance] = Field(min_length=1)
+    method: DerivationMethod = DerivationMethod.COMPUTED
+    conflicts: list[str] = Field(
+        default_factory=list, description="Disagreements found between the bases; must be empty for corroborated."
+    )
+
+    @model_validator(mode="after")
+    def _corroboration(self) -> DerivedProvenance:
+        if self.method is not DerivationMethod.CORROBORATED:
+            return self
+        files = {b.file for b in self.based_on if isinstance(b, DocumentProvenance)}
+        if len(files) < 2:
+            raise ValueError("a corroborated derivation needs document bases from at least two different files")
+        if not any(isinstance(b, UserInputProvenance) for b in self.based_on):
+            raise ValueError("a corroborated derivation needs a user_input confirmation among its bases")
+        if self.conflicts:
+            raise ValueError("a corroborated derivation cannot carry conflicts between its bases")
+        return self
 
     def short(self) -> str:
         """One-line form without brackets."""
-        return "türetilmiş: " + " + ".join(p.short() for p in self.based_on)
+        if self.method is DerivationMethod.CORROBORATED:
+            docs = [b.short() for b in self.based_on if not isinstance(b, UserInputProvenance)]
+            return "doğrulanmış türetme: " + " + ".join(docs)
+        label = "heuristic türetme" if self.method is DerivationMethod.HEURISTIC else "türetilmiş"
+        return f"{label}: " + " + ".join(p.short() for p in self.based_on)
 
 
 Provenance = Annotated[
@@ -201,6 +236,10 @@ def confidence_of(p: Provenance) -> Confidence:
         return Confidence.USER_ASSERTED
     if isinstance(p, ToolRunProvenance):
         return Confidence.EXACT
+    if p.method is DerivationMethod.CORROBORATED:
+        return Confidence.EXACT
+    if p.method is DerivationMethod.HEURISTIC:
+        return Confidence.HEURISTIC
     return weakest_confidence([confidence_of(b) for b in p.based_on])
 
 

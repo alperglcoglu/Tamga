@@ -120,7 +120,7 @@ def _kinds_check(want_pdf: bool) -> Callable[[Any], str | None]:
 
     def check(plugin: Any) -> str | None:
         kinds: frozenset[str] = frozenset(getattr(plugin, "source_kinds", frozenset()))
-        if not kinds or any(SourceKind(k).is_pdf is not want_pdf for k in kinds):
+        if not kinds or any(not (SourceKind(k).is_pdf if want_pdf else SourceKind(k).is_structural) for k in kinds):
             return f"source_kinds must be non-empty {side} kinds, got {sorted(map(str, kinds))}"
         return None
 

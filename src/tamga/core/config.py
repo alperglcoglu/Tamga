@@ -134,9 +134,12 @@ WRITE_SIGNATURE_FIELDS = ("status_type", "write_fn", "context_type")
 class PortApiConfig(TamgaModel):
     """Transaction-level port API used by generated SPI/I2C register accessors.
 
-    One register read or write is one port call, so the command, address and data phases
-    stay inside one chip-select cycle. Port functions return a status code which generated
-    accessors propagate unchanged. Signature templates use ``{placeholders}`` filled from
+    One register read or write is one port call: an indivisible transaction. How many
+    chip-select cycles that call takes is device-specific and is written, with its source, in
+    the port documentation (one cycle for devices whose command, address and data share a frame;
+    two for devices that set the address in a separate transaction first). The port's lock hooks
+    cover the whole call, so an interrupt or another task never splits it. Port functions return
+    a status code which generated accessors propagate unchanged. Signature templates use ``{placeholders}`` filled from
     this model; the generator (Phase 3) also passes ``addr``, ``addr_width_bits``,
     ``data_width_bits`` and the value pointer/argument.
     """
