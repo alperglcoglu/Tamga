@@ -347,6 +347,18 @@ def test_real_ad5941_golden_sets(tmp_path: Path) -> None:
 @pytest.mark.skipif(
     not (AD5941_HEADER and AD5941_DATASHEET), reason="set TAMGA_AD5941_HEADER and TAMGA_AD5941_DATASHEET"
 )
+def test_real_ad5941_data_fifo_word_format_section_first(tmp_path: Path) -> None:
+    """Phase 2 backlog: the phrase must return its own subsection (bookmark target PDF page 92) first."""
+    pkg = real_package(tmp_path)
+    items = search_packages([pkg], "Data FIFO Word Format", SearchFilters(), 10).envelope.items
+    assert items[0].provenance.pdf_pages is not None
+    assert items[0].provenance.pdf_pages.start <= 92 <= items[0].provenance.pdf_pages.end
+    assert items[0].match_tier is MatchTier.LEXICAL
+
+
+@pytest.mark.skipif(
+    not (AD5941_HEADER and AD5941_DATASHEET), reason="set TAMGA_AD5941_HEADER and TAMGA_AD5941_DATASHEET"
+)
 def test_real_ad5941_device_specific_content(tmp_path: Path) -> None:
     """The data sheet covers AD5940 and AD5941; AD5940-only statements are flagged for the AD5941 package."""
     pkg = real_package(tmp_path)

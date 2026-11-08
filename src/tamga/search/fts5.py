@@ -19,7 +19,11 @@ token runs of the term and bracket/number index spellings. Every candidate is cl
 One provider rule is added: a reverse partial match that falls entirely inside the query's
 package-declared vendor prefix (``REG_BLK_X`` vs ``BLK``) is dropped, because the prefix is a
 naming convention, not part of the name.
-Words (and weak identifiers) are searched with BM25. Hits are ordered by tier, kind, occurrences
+Words (and weak identifiers) are searched with BM25. In a natural-language query (two or more
+non-identifier words, :func:`~tamga.search.query.is_natural_language`) words are not promoted to
+identifiers by a known key, and an upper-case word reaches the identifier layers only when some chunk
+defines it; otherwise ``Data FIFO Word Format`` would rank every chunk naming a field ``DATA`` above the
+section that BM25 finds. Hits are ordered by tier, kind, occurrences
 and document order; a chunk appears once at its best tier. The *defines* flag is reported on the
 hit (``defines_identifier``) but not used for ordering here: the fusion layer applies definition
 priority and marks it as a heuristic. It is used only when the hit list is cut at ``limit``: a
@@ -61,7 +65,7 @@ from tamga.core.search import (
     UpsertReport,
 )
 from tamga.search.fts5_probe import Fts5Probe, probe_fts5
-from tamga.search.query import QueryTerm, TermKind, fts_words, split_query
+from tamga.search.query import QueryTerm, TermKind, fts_words, is_natural_language, split_query
 from tamga.search.revisions import RevisionIndex
 from tamga.sources.documents.text import count_occurrences
 
@@ -362,6 +366,13 @@ class Fts5SearchProvider:
         row = con.execute("SELECT 1 FROM idents WHERE key = ? OR stripped_key = ? LIMIT 1", (n.key, n.key)).fetchone()
         return row is not None
 
+    def _defined_key(self, con: sqlite3.Connection, text: str) -> bool:
+        n = normalize(text, self._rules.placeholder_tokens)
+        row = con.execute(
+            "SELECT 1 FROM idents WHERE defines = 1 AND (key = ? OR stripped_key = ?) LIMIT 1", (n.key, n.key)
+        ).fetchone()
+        return row is not None
+
     def _candidate_rows(self, con: sqlite3.Connection, term: str, where: str, params: list[Any]) -> list[sqlite3.Row]:
         n = normalize(term, self._rules.placeholder_tokens)
         keys = {n.key}
@@ -463,10 +474,18 @@ class Fts5SearchProvider:
         con.row_factory = sqlite3.Row
         where, params = self._filter_sql(filters)
         terms = split_query(query, self._rules)
-        terms = [
-            QueryTerm(t.text, TermKind.WEAK) if t.kind is TermKind.WORD and self._known_key(con, t.text) else t
-            for t in terms
-        ]
+        if is_natural_language(terms):
+            # In a sentence, a word is a word: no promotion by a known key ("Data" ≠ field DATA), and an
+            # upper-case word is an identifier only when some chunk defines it (AFECON yes, FIFO no).
+            terms = [
+                QueryTerm(t.text, TermKind.WORD) if t.kind is TermKind.WEAK and not self._defined_key(con, t.text) else t
+                for t in terms
+            ]
+        else:
+            terms = [
+                QueryTerm(t.text, TermKind.WEAK) if t.kind is TermKind.WORD and self._known_key(con, t.text) else t
+                for t in terms
+            ]
         ident_terms = [t for t in terms if t.kind is not TermKind.WORD]
         hits = self._identifier_hits(con, ident_terms, where, params)
         rows = {r["rid"]: r for r in self._rows(con, hits.keys())}
