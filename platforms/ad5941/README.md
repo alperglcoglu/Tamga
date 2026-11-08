@@ -12,6 +12,9 @@
   **yoktur** (`in_repo: false`, `kind: c_source`). Register üretmez ve aranmaz; yalnızca register
   genişliği kuralı okunur (`ad5940.c:852, 860, 949, 974`: `0x1000..0x3014` → 32 bit, altı → 16 bit).
   Datasheet'in register detay satırlarındaki reset değeri hane sayısı (4/8) bu kuralla 152/152
-  register'da uyuşur; iki kaynağın uyuştuğu 144 register'ın genişliği kullanıcı onayıyla
-  `corroborated` (`exact`), yalnızca vendor kuralına dayanan 59 register'ınki `heuristic` olarak
-  `register_addressing.data_width_overrides`'ta durur. Dosya yokken bu değerler kayıtlı halleriyle korunur.
+  register'da uyuşur.
+- **Onay bekleyen:** register veri genişlikleri (`data_width_overrides`) ve adres genişliği (16 bit, s. 104)
+  henüz `platform.yaml`'da **yok**. Mühendis `tamga platform init platforms/ad5941` komutunu etkileşimli
+  çalıştırıp önerileri kendisi onaylamalıdır; init, iki kaynağın uyuştuğu register'ları `corroborated`,
+  yalnızca vendor kuralına dayananları `heuristic` olarak önerir. Onaylar yapılana kadar
+  `register_generate_header` bu paket için erişim kodu üretmez (`FACT_MISSING`).

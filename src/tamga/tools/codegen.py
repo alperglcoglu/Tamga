@@ -12,7 +12,10 @@ width derived heuristically says so in the comment. Two modes:
 
 Rules for both modes:
 
-* a read-only field (or register) gets no write helper;
+* a field or register that ANY source states as read-only gets no write helper (sources stating nothing do
+  not override it); a register whose access no source states gets marked write functions and a
+  ``FACT_MISSING`` warning. Cited datasheet access is not extracted yet (backlog), so today "any source"
+  means the structural sources of the package;
 * a write-1-to-clear field gets a ``w1c_`` helper that writes only its own mask (never read-modify-write,
   which would clear the other pending flags); a read-to-clear field gets an ``rc_`` getter; both are
   marked in comments;
@@ -92,6 +95,12 @@ class _Gen:
     warnings: list[EnvelopeWarning] = field(default_factory=list)
     generated: list[str] = field(default_factory=list)
     bases: list[Provenance] = field(default_factory=list)
+    ro_origin: dict[tuple[str, str | None], Provenance] = field(default_factory=dict)
+
+    def ro_comment(self, reg: str, fld: str | None, what: str) -> str:
+        prov = self.ro_origin.get((reg, fld))
+        source = f" per {format_provenance(prov).replace('*/', '* /')}" if prov is not None else ""
+        return f"/* {what} is read-only{source}: no write {'function' if fld is None else 'helper'} */"
 
     def define(self, name: str, value: str, prov: Provenance, note: str = "") -> None:
         self.lines.append(_comment(prov) + (f" /* {note} */" if note else ""))
@@ -141,7 +150,7 @@ def _mm_access(g: _Gen, reg: RegisterDefinition, rname: str, width: Sourced[int]
     note = " /* read-to-clear fields: reading clears them */" if rc else ""
     g.lines.append(f"#define {rname}_READ() ({rname}){note}")
     if reg.access in _RO:
-        g.lines.append(f"/* {reg.name} is read-only: no write macro */")
+        g.lines.append(g.ro_comment(reg.name, None, reg.name).replace("write function", "write macro"))
         return
     if reg.access is None:
         g.lines.append(
@@ -151,7 +160,7 @@ def _mm_access(g: _Gen, reg: RegisterDefinition, rname: str, width: Sourced[int]
     for f in reg.fields:
         fname = f"{rname}_{_ident(f.name).upper()}"
         if not _field_writable(f, reg):
-            g.lines.append(f"/* {f.name} is read-only: no write helper */")
+            g.lines.append(g.ro_comment(reg.name, f.name, f.name))
         elif f.modified_write_values in _W1C:
             g.lines.append(f"/* {f.name} is write-1-to-clear: writes only its own mask, never read-modify-write */")
             g.lines.append(f"#define {rname}_W1C_{_ident(f.name).upper()}() ({rname} = ({ctype}){fname}_MSK)")
@@ -258,7 +267,7 @@ def _bus_access(
                 "}",
             ]
     if reg.access in _RO:
-        g.lines.append(f"/* {reg.name} is read-only: no write function */")
+        g.lines.append(g.ro_comment(reg.name, None, reg.name))
         return
     if reg.access is None:
         g.lines.append(
@@ -275,7 +284,7 @@ def _bus_access(
         fname = f"{rname}_{_ident(f.name).upper()}"
         fl = _ident(f.name).lower()
         if not _field_writable(f, reg):
-            g.lines.append(f"/* {f.name} is read-only: no write helper */")
+            g.lines.append(g.ro_comment(reg.name, f.name, f.name))
             continue
         if f.modified_write_values in _W1C:
             g.lines += [
@@ -337,6 +346,37 @@ def _port_header(port_name: str, port: PortApiConfig, regs_name: str) -> str:
     return _wrap(port_name, body, ["<stdint.h>"], doc)
 
 
+def _strictest_access(reg: RegisterDefinition, definitions: list[RegisterDefinition], g: _Gen) -> RegisterDefinition:
+    """``reg`` with the access every source states: read-only when ANY source says read-only.
+
+    Two sources stating different access values are a SOURCE_CONFLICT (nothing is generated for that register);
+    this covers the case where one source states read-only and another states nothing, so the order in which
+    sources were merged never decides whether a write helper exists.
+    """
+    access = reg.access
+    ro = [r for r in definitions if r.access in _RO]
+    if ro:
+        access = RegisterAccess.READ_ONLY
+        g.ro_origin[(reg.name, None)] = ro[0].provenance
+    elif access is None:
+        access = next((r.access for r in definitions if r.access is not None), None)
+    fields: list[FieldDefinition] = []
+    for f in reg.fields:
+        same = [x for r in definitions for x in r.fields if x.name == f.name]
+        update: dict[str, object] = {}
+        ro_fields = [(r, x) for r in definitions for x in r.fields if x.name == f.name and x.access in _RO]
+        if ro_fields:
+            update["access"] = RegisterAccess.READ_ONLY
+            g.ro_origin[(reg.name, f.name)] = ro_fields[0][1].provenance or ro_fields[0][0].provenance
+        elif f.access is None:
+            update["access"] = next((x.access for x in same if x.access is not None), None)
+        for attr in ("modified_write_values", "read_action"):
+            if getattr(f, attr) is None:
+                update[attr] = next((getattr(x, attr) for x in same if getattr(x, attr) is not None), None)
+        fields.append(f.model_copy(update=update) if update else f)
+    return reg.model_copy(update={"access": access, "fields": fields})
+
+
 def _select(
     ctx: ToolContext, d: LoadedDevice, params: RegisterGenerateHeaderInput, g: _Gen
 ) -> list[RegisterDefinition]:
@@ -362,6 +402,13 @@ def _select(
         for r in db.registers(package_id=d.package.id, device_id=d.device_id, block=block):
             chosen.setdefault((r.block, r.name), r)
     conflicted |= {(c.key.block, c.key.name) for c in db.conflicts() if c.key.device_id == d.device_id}
+    every = db.registers(package_id=d.package.id, device_id=d.device_id)
+    merged: dict[tuple[str | None, str], RegisterDefinition] = {}
+    for key, reg in chosen.items():
+        defs = [r for r in every if (r.block, r.name) == key] or [reg]
+        base = next((r for r in defs if r.data_width_bits is not None), defs[0])  # width keeps its own source
+        merged[key] = _strictest_access(base, defs, g)
+    chosen = merged
     out: list[RegisterDefinition] = []
     for key, reg in sorted(chosen.items(), key=lambda kv: (kv[1].address.value, kv[1].name)):
         if key in conflicted:

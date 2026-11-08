@@ -150,11 +150,11 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 ├── examples/
 │   └── ad5941_demo/                    Faz 3 uçtan uca demo: proje config'i, port sözleşmesi, register katmanı, chip ID init.
 │       ├── tamga.yaml                  Demo projesi (host gcc + arm-none-eabi-gcc, codegen port API'si, analizörler, kurallar).
-│       ├── include/                    ad5941_port.h (elle, kaynaklı), ad5941.h; ad5941_regs*.h register_generate_header çıktısı.
+│       ├── include/                    ad5941_port.h (elle, kaynaklı), ad5941.h; ad5941_regs*.h onaydan sonra run_demo.py üretir.
 │       ├── src/ad5941.c                Platform bağımsız register oku/yaz katmanı + ad5941_init (chip ID).
 │       ├── test/                       Host'ta çalışan simülasyon portu ve test programı.
 │       ├── run_demo.py                 Ajanın araç çağrı dizisini MCP stdio üzerinden tekrarlayan betik (--check).
-│       └── demo_transcript.json        Son demo çalıştırmasının araç çağrıları ve çıktıları.
+│       └── (demo_transcript.json)      run_demo.py çıktısı; repoda değil (onaydan sonra üretilir).
 ├── src/tamga/
 │   ├── __init__.py                     Paket kökü; sürümü sabitler modülünden yayınlar.
 │   ├── constants.py                    Ürün adı, CLI adı, paket adı, config dosya adı ve sürümlerin tek kaynağı.
@@ -683,6 +683,32 @@ yazmayan davranışlar (SPI mod numarası, çok baytlı verinin bayt sırası, r
 port belgesinde `FACT_MISSING` olarak durur; değer uydurulmadı. `test/` altındaki simülasyon portu sürücüyü host'ta
 çalıştırır (`tests/test_demo.py`).
 
+**Demo şu an onay bekliyor.** Register veri genişlikleri ve adres genişliği gerçek paketin `platform.yaml`'ında
+yok: init'in bu önerilerini mühendis kendisi etkileşimli onaylamalıdır (aşağıdaki kural). Onaya kadar
+`register_generate_header` AD5941 için erişim kodu üretmez (`FACT_MISSING`) ve `run_demo.py` "BLOCKED" yazıp 1 döner;
+üretilmiş `include/ad5941_regs*.h` ve `demo_transcript.json` bu yüzden repoda değildir. Onaydan sonra:
+
+```bash
+uv run tamga platform init platforms/ad5941
+```
+
+```bash
+uv run python examples/ad5941_demo/run_demo.py
+```
+
+`tests/test_demo.py` demoyu paketin **geçici bir kopyasında**, betikli test yanıtlarıyla onaylanmış genişliklerle
+çalıştırır (yalnızca testlerde izinli).
+
+### Kural: onay soruları yalnızca insan tarafından yanıtlanır
+
+Ajan (Claude, Tamga'yı kullanan herhangi bir ajan veya bu depoda çalışan bir geliştirme ajanı) `platform init`'in
+veya başka herhangi bir onay sorusunu **kullanıcı adına asla yanıtlamaz**. `user_input` provenance'ı bir insanın
+kararı demektir; `corroborated → exact` kuralı bu onaya dayanır. Betikli girdi (`ScriptedPrompter`,
+`--non-interactive` varsayımları) yalnızca testlerde ve geçici kopyalarda kullanılabilir; gerçek paketlerde
+(`platforms/` altındaki, repoya giren `platform.yaml`'lar) kullanılamaz. Etkileşimsiz modda öneriler yazılmaz,
+yalnızca raporlanır. Faz 3'te bu kural bir kez ihlal edildi (ajan AD5941 init sorularını yanıtladı); yazılan
+değerler geri alındı.
+
 **Hook'lar** (`tamga.core.hooks`; sözleşme mevcut, implementasyonlar Faz 4):
 
 - Sunucu tarafı event'ler (`before_tool_call`, `after_tool_call`, `before_compile`,
@@ -851,7 +877,8 @@ Backlog (Faz 2 ve Faz 3 kapanışında belirlenen; Faz 2'nin "doğal dil sorgusu
 
 | Konu | Ayrıntı | Hedef |
 |---|---|---|
-| Header reset değeri ↔ datasheet farkı | `ad5940.h:176`/`178`: `REG_AFECON_ADIID_RESET` ve `REG_AFECON_CHIPID_RESET` = `0x00000000`; datasheet s. 28 Tablo 12–13: ADIID `0x4144` ("Always equal to 0x4144"), CHIPID `0x5502`. Datasheet yapısal kaynak olmadığı için `SOURCE_CONFLICT` üretmiyor; `register_lookup` header'ın değerini `exact` verir. Datasheet'teki register detay satırlarıyla yapısal değerlerin karşılaştırılıp uyarı verilmesi gerekiyor. | Faz 4 (kaynak denetimi) |
+| Header reset değeri ↔ datasheet farkı | Hem header'da hem datasheet detay satırında (`Address …, Reset: …, Name: X`) olan 144 register'ın **9'unda (%6,2)** reset değeri farklı; adreslerin hiçbiri farklı değil. Farklar: ADIID `0x0`/`0x4144` (s. 28), CHIPID `0x0`/`0x5502` (s. 28), CALDATLOCK `0x0`/`0xDE87A5A0` (s. 48), PSWSTA `0x6000`/`0x0` (s. 83), NSWSTA `0xC00`/`0x0` (s. 84), INTCSEL1 `0x0`/`0x2000` (s. 114), AFEGENINTSTA `0x0`/`0x10` (s. 118), CLKEN1 `0x2C0`/`0x1C0` (s. 134), LOSCTST `0x8F`/`0x88` (s. 136) — header/datasheet. Datasheet yapısal kaynak olmadığı için `SOURCE_CONFLICT` üretmiyor; `register_lookup` header'ın değerini `exact` verir. Nasıl modelleneceği **kullanıcıyla karar bekliyor**. | karar bekliyor |
+| Datasheet register tablolarındaki erişim bilgisi | Detay tablolarının `Access` sütunu (`R`, `R/W`, `W`…) `cited` olarak çıkarılmalı; böylece "herhangi bir kaynak salt-okunur diyorsa yazma yardımcısı üretilmez" kuralı datasheet'i de kapsar. Şu an yalnızca yapısal kaynakların erişim bilgisi kullanılıyor; ADI header'ı erişim taşımadığı için AD5941'de ADIID/CHIPID (datasheet'te `R`) yazma fonksiyonları uyarılı olarak üretiliyor. | planlanan |
 | Datasheet kendi içinde tutarsız | s. 28 Tablo 13: CHIPID reset `0x5502` (revizyon nibble'ı 2), aynı tabloda `Revision` alanının reset'i `0x3`. Demo sürücüsü revizyonu kontrol etmez, yalnızca raporlar. | bilgi |
 | Bayt sırası ve SPI modu | Datasheet çok baytlı verinin bayt sırasını ve CPOL'u yazmıyor (yalnızca oktet içi MSB önce ve kenarlar, s. 17, s. 104); port belgesinde `FACT_MISSING`. Vendor kodu (`ad5940.c`) MSB baytı önce gönderiyor; bu `c_source`'tan şu an okunmuyor. | planlanan |
 | `platform_info` full çıktısı büyük | AD5941'in 203 register'lık genişlik provenance'ı (`platform.yaml` ≈12 bin satır) full profilde çıktı limitini aşıyor (`OUTPUT_TOO_LARGE`, doğru davranış). Ortak dayanakların bir kez yazıldığı sıkıştırılmış provenance biçimi düşünülmeli. | planlanan |
@@ -860,7 +887,8 @@ Backlog (Faz 2 ve Faz 3 kapanışında belirlenen; Faz 2'nin "doğal dil sorgusu
 
 Faz 3'te **mevcut** olanlar: altı araç ve MCP stdio sunucusu (`tamga serve`), oturum kaydı, çıktı limiti ve
 sayfalama, `c_source` kaynak türü ve fail-closed genişlik kuralı çıkarıcısı, init'te register adres/veri genişliği
-önerisi (AD5941: adres 16 bit `[s. 104]`; 144 register `corroborated`, 59 `heuristic`), `DerivedProvenance.method`,
+önerisi (AD5941 için önerilen: adres 16 bit `[s. 104]`; 144 register `corroborated`, 59 `heuristic` — **mühendis
+onayı bekliyor**, `platform.yaml`'da yok), `DerivedProvenance.method`,
 `FACT_MISSING`, doğal dil sorgusu düzeltmesi, `examples/ad5941_demo/`.
 
 Faz 2'de **mevcut** olanlar: `platform init/check/reindex/list`, `search`; ADI ve CMSIS header,
@@ -943,10 +971,12 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
     değişmedi.
 24. **Bellekteki header'lar önce.** `compile_check`'e verilen header'ların dizinleri, config'in include
     dizinlerinden önce gelir; aksi halde diskteki eski bir kopya derlenebilirdi.
-25. **Erişimi bilinmeyen register'a yazma fonksiyonu üretilir ama işaretlenir.** ADI header'ı erişim bilgisi
-    taşımaz; yazmayı tümden kaldırmak katmanı kullanılmaz kılardı. Her yazma fonksiyonunun üstünde "access stated
-    by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısı vardır; salt-okunur olduğu **bilinen**
-    register/alan için yazma yardımcısı hiç üretilmez.
+25. **Salt-okunur: herhangi bir kaynak yeter.** Bir register'ı veya alanı herhangi bir kaynak salt-okunur diyorsa
+    (kullanıcı kararı; cited datasheet dahil — datasheet erişiminin çıkarılması backlog'da) yazma yardımcısı
+    üretilmez; yorum salt-okunurluğu söyleyen kaynağı atfeder. İki kaynak farklı erişim değeri söylüyorsa
+    `SOURCE_CONFLICT` (o register'a hiçbir şey üretilmez). Erişim hiçbir kaynakta yoksa yazma fonksiyonu üretilir
+    ama "access stated by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısıyla işaretlenir.
+26. **Ajan onay sorularını yanıtlamaz** (kullanıcı kararı; §10 "Kural"). Betikli girdi yalnızca testlerde.
 
 ## 15. Açık sorular
 

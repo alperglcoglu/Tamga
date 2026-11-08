@@ -10,6 +10,12 @@ bir init fonksiyonu yaz; SPI erişimi port katmanı üzerinden olsun". This scri
 Code does, calls the tools in the order listed in the README, writes the generated headers, and checks the
 hand-written driver (``src/ad5941.c``, ``include/ad5941.h``, ``include/ad5941_port.h``) with compile_check on
 both toolchains and with static_analyze. ``demo_transcript.json`` records every call with the citations used.
+
+The demo needs register widths and the address width in ``platforms/ad5941/platform.yaml``. Those are written
+only when the engineer confirms init's proposals interactively (``tamga platform init platforms/ad5941``); the
+agent never answers them. Until then ``register_generate_header`` emits no accessors (FACT_MISSING) and the
+compile step fails. ``tests/test_demo.py`` runs the demo against a temporary copy of the package initialized
+with scripted test answers (allowed in tests only) through ``--config``.
 """
 
 from __future__ import annotations
@@ -35,14 +41,14 @@ QUERIES = [
 ]
 
 
-async def _demo(check: bool) -> dict[str, Any]:
+async def _demo(check: bool, config: Path, include: Path) -> dict[str, Any]:
     from mcp.client.session import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
     calls: list[dict[str, Any]] = []
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", "from tamga.cli import app; app()", "serve", "--config", str(CONFIG)],
+        args=["-c", "from tamga.cli import app; app()", "serve", "--config", str(config)],
         env=dict(os.environ),
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
@@ -72,13 +78,13 @@ async def _demo(check: bool) -> dict[str, Any]:
         )
         headers = {i["header_name"]: i["content"] for i in gen["items"]}
         changed = (
-            [n for n in GENERATED if (HERE / "include" / n).read_text(encoding="utf-8") != headers[n]]
-            if all((HERE / "include" / n).is_file() for n in GENERATED)
+            [n for n in GENERATED if (include / n).read_text(encoding="utf-8") != headers[n]]
+            if all((include / n).is_file() for n in GENERATED)
             else list(GENERATED)
         )
         if not check:
             for n in GENERATED:
-                (HERE / "include" / n).write_text(headers[n], encoding="utf-8")
+                (include / n).write_text(headers[n], encoding="utf-8")
         files = [{"path": f"include/{n}", "content": headers[n]} for n in GENERATED]
         files += [{"path": p, "content": (HERE / p).read_text(encoding="utf-8")} for p in DRIVER]
         compiled = await call(
@@ -109,9 +115,10 @@ def _summary(r: dict[str, Any]) -> list[str]:
     for name, look in r["register_lookup"].items():
         item = look["items"][0]
         width = item["data_width"]
+        shown = f"{width['value']} bit {_line(width['provenance'])}" if width else "NOT CONFIRMED (FACT_MISSING)"
         out.append(
             f"  {name}: address 0x{item['definition']['address']['value']:04X} {_line(item['provenance'])}, "
-            f"width {width['value']} bit {_line(width['provenance'])}"
+            f"width {shown}"
         )
     for label, found in r["doc_search"].items():
         top = found["items"][0]
@@ -140,11 +147,19 @@ def main() -> int:
     """Run the demo; exit 1 when a check fails."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="do not write headers; fail if they would change")
+    parser.add_argument("--include-dir", type=Path, default=HERE / "include", help="where generated headers go")
+    parser.add_argument("--config", type=Path, default=CONFIG, help="project config (default: the demo's)")
     parser.add_argument("--transcript", type=Path, default=HERE / "demo_transcript.json", help="where to write it")
     args = parser.parse_args()
-    result = asyncio.run(_demo(args.check))
+    result = asyncio.run(_demo(args.check, args.config.resolve(), args.include_dir.resolve()))
     args.transcript.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print("\n".join(_summary(result)))
+    if any(i["data_width"] is None for look in result["register_lookup"].values() for i in look["items"]):
+        print(
+            "BLOCKED: register widths are not confirmed in platform.yaml. Run 'tamga platform init "
+            "platforms/ad5941' interactively and confirm the proposals yourself, then run this demo again."
+        )
+        return 1
     ok = all(i["success"] and not i["diagnostics"] for i in result["compile_check"]["items"])
     ok = ok and len(result["compile_check"]["items"]) == 2
     if args.check and result["headers_changed"]:
