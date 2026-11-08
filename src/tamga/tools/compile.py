@@ -252,7 +252,9 @@ def _compile_one(
             flags = [f"-I{ctx.resolve(d)}" for d in b.include_dirs] + [f"-D{d}" for d in b.defines]
             if b.c_standard:
                 flags.append(f"-std={b.c_standard}")
-        cmd = [exe, *flags, f"-I{tmp}", *tc.arch_flags, *params.extra_flags]
+        # in-memory headers win over files of the same name in the configured include dirs
+        own = list(dict.fromkeys([str(tmp)] + [str((tmp / p).parent) for p in logical_paths if p.endswith(".h")]))
+        cmd = [exe, *(f"-I{d}" for d in own), *flags, *tc.arch_flags, *params.extra_flags]
         if use_json:
             cmd.append("-fdiagnostics-format=json")
         if logical.endswith(".h"):

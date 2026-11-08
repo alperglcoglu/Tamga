@@ -313,7 +313,7 @@ def serve_cmd(
             typer.echo(issue.render(), err=True)
         typer.echo("config unusable; server not started", err=True)
         _exit(ExitCode.INVALID_INPUT)
-    configure_json_logging()
+    configure_json_logging().propagate = False  # one JSON line per event on stderr; stdout stays MCP-only
     for problem in ctx.problems:
         typer.echo(f"startup: {problem.render()}", err=True)
     typer.echo(
