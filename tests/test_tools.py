@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -30,9 +31,30 @@ def test_every_tool_is_registered_with_its_contract_name() -> None:
     assert all(t.description for t in tools)
 
 
-def test_tool_bodies_are_not_implemented_yet() -> None:
-    with pytest.raises(NotImplementedError):
-        server.register_lookup(RegisterLookupInput(name="FAKE_REG"))
+def test_only_later_phase_tools_are_not_implemented(tmp_path: Path) -> None:
+    from tamga.tools.context import load_context
+    from tamga.tools.models import MemoryProfileInput, ModelFootprintInput, ProtocolDecodeInput
+    from tests.factories import FakeTools, search_ok, write_project
+
+    tools = FakeTools()
+    ctx = load_context(write_project(tmp_path), which=tools.which, run=tools.run, search_providers=search_ok)
+    later = [
+        (ToolName.MEMORY_PROFILE, MemoryProfileInput(elf_path="fw.elf")),
+        (
+            ToolName.PROTOCOL_DECODE,
+            ProtocolDecodeInput.model_validate({"package": "p", "device": "d", "bus": "spi", "transactions": [{}]}),
+        ),
+        (
+            ToolName.MODEL_FOOTPRINT,
+            ModelFootprintInput.model_validate({"model_path": "m.tflite", "framework": "tflite"}),
+        ),
+    ]
+    for name, params in later:
+        res = server.run_tool(ctx, name, params)
+        assert res.structured_content is not None and res.structured_content["error"]["code"] == "NOT_IMPLEMENTED"
+    res = server.run_tool(ctx, ToolName.REGISTER_LOOKUP, RegisterLookupInput(name="FAKE_REG"))
+    assert res.structured_content is not None
+    assert res.structured_content["error"]["code"] == "REGISTER_NOT_FOUND"  # implemented: a real answer
 
 
 def test_register_not_found_points_to_doc_search() -> None:

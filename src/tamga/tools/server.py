@@ -164,7 +164,12 @@ PLANNED_PHASE: dict[ToolName, int] = {
 
 
 def run_tool(ctx: ToolContext | None, name: ToolName, params: Any) -> CallToolResult:
-    """Run one tool body and turn its envelope into the MCP result (also used by tests)."""
+    """Run one tool body inside a call scope and turn its envelope into the MCP result."""
+    with call_scope():
+        return _run(ctx, name, params)
+
+
+def _run(ctx: ToolContext | None, name: ToolName, params: Any) -> CallToolResult:
     from tamga.tools.output import finish
 
     profile = getattr(params, "profile", None)
@@ -221,8 +226,7 @@ def _wrapper(ctx: ToolContext | None, name: ToolName) -> Callable[..., CallToolR
     model = INPUT_MODELS[name]
 
     def tool(params: Any) -> CallToolResult:
-        with call_scope():
-            return run_tool(ctx, name, params if isinstance(params, model) else model.model_validate(params))
+        return run_tool(ctx, name, params if isinstance(params, model) else model.model_validate(params))
 
     tool.__name__ = name.value
     tool.__doc__ = TOOL_FUNCTIONS[name].__doc__
