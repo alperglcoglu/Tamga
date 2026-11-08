@@ -43,6 +43,7 @@ from tamga.platform.build import (
     load_package,
     open_provider,
     select_register_parser,
+    width_status,
 )
 from tamga.platform.datasheet_registers import read_datasheet_registers, reset_conflict
 from tamga.platform.device_notes import coverage_notes, package_devices
@@ -340,6 +341,16 @@ def check_package(root: Path, registries: Registries | None = None) -> CheckRepo
         ]
         for rel, items in build.unrecognized.items()
     }
+    invalid = sorted(
+        {
+            w
+            for d in pkg.manifest.devices
+            for r in build.database.registers(package_id=pkg.id, device_id=d.id)
+            if (w := width_status(pkg, r)[1]) is not None
+        }
+    )
+    for w in invalid:
+        report.warn(ErrorCode.SOURCE_NOT_FOUND, w)
     if details["registers_without_width"]:
         report.warn(
             ErrorCode.PACKAGE_INVALID,

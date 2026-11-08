@@ -6,8 +6,10 @@
   <https://github.com/analogdevicesinc/ad5940lib> deposundaki `ad5940.h` dosyasını bu klasöre koyun;
   `platform.yaml` dosyanın sha256'sını tutar, `tamga platform check` farklı bir sürümü hata olarak
   bildirir.
-- Header yokken `tamga platform init` header kaydını ve ondan gelen blokları/komut kodlarını korur
-  (uyarı verir); register veritabanı ve `exact` kapsama ise header konunca oluşur.
+- Header (veya `src/ad5940.c`) yokken `tamga platform init` kaynağın kaydını (yol + sha256) korur ama ona
+  dayanan hiçbir bilgiyi (bloklar, SPI komut kodları, önekler, genişlikler) önceki `platform.yaml`'dan taşımaz;
+  düşürülenleri raporlar. Dosya geri konunca init yeniden çıkarır/önerir. Araçlar da yükleme anında eksik veya
+  değişmiş (sha256 farklı) dosyaya dayanan genişliği kullanmaz (`FACT_MISSING`, neden yazılı).
 - `src/ad5940.c` — aynı depodaki ADI sürücü kaynağı (sha256 `da5a5904…`). Lisansı aynı nedenle repoda
   **yoktur** (`in_repo: false`, `kind: c_source`). Register üretmez ve aranmaz; yalnızca register
   genişliği kuralı okunur (`ad5940.c:852, 860, 949, 974`: `0x1000..0x3014` → 32 bit, altı → 16 bit).
@@ -18,3 +20,5 @@
   çalıştırıp önerileri kendisi onaylamalıdır; init, iki kaynağın uyuştuğu register'ları `corroborated`,
   yalnızca vendor kuralına dayananları `heuristic` olarak önerir. Onaylar yapılana kadar
   `register_generate_header` bu paket için erişim kodu üretmez (`FACT_MISSING`).
+- **Bu paketle kullanılacak proje config'i:** `examples/ad5941_demo/tamga.yaml` (depo kökündeki `tamga.yaml`
+  boş örnek paket `example_ic` içindir). Örnek: `uv run tamga search AFECON --config examples/ad5941_demo/tamga.yaml`.

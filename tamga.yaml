@@ -1,4 +1,5 @@
-# Example project config. Paths are relative to this file.
+# Example project config for the EMPTY sample package platforms/example_ic. Paths are relative to this file.
+# For the AD5941 use examples/ad5941_demo/tamga.yaml (pass it with --config); this file does not load it.
 profile: standard
 
 package_paths: [platforms]

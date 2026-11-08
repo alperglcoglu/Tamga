@@ -53,7 +53,7 @@ from tamga.core.registers import (
     RegisterDefinition,
 )
 from tamga.core.tool_names import ToolName
-from tamga.platform.build import effective_width
+from tamga.platform.build import width_status
 from tamga.platform.datasheet_registers import DatasheetRegister, reset_conflict
 from tamga.tools.context import LoadedDevice, ToolContext
 from tamga.tools.models import (
@@ -548,7 +548,7 @@ def register_generate_header(ctx: ToolContext, params: RegisterGenerateHeaderInp
             g.define(addr_width_macro, f"{aw.value}U", aw.provenance, "register address width")
             g.bases.append(aw.provenance)
     for reg in regs:
-        width = effective_width(d.package, reg)
+        width, lost = width_status(d.package, reg)
         if reg.address.kind is AddressKind.OFFSET and mode is HeaderMode.MEMORY_MAPPED:
             g.warn(WarningCode.FACT_MISSING, f"{reg.name}: offset address without a sourced base address", reg.name)
             continue
@@ -558,7 +558,9 @@ def register_generate_header(ctx: ToolContext, params: RegisterGenerateHeaderInp
         if width is None:
             g.warn(
                 WarningCode.FACT_MISSING,
-                f"{reg.name}: no source states its data width; constants only, no access code",
+                f"{reg.name}: data width not used ({lost}); constants only, no access code"
+                if lost
+                else f"{reg.name}: no source states its data width; constants only, no access code",
                 reg.name,
             )
             continue

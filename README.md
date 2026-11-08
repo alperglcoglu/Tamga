@@ -320,6 +320,11 @@ uv run tamga platform reindex platforms/ad5941
 uv run tamga check-config examples/ad5941_demo/tamga.yaml
 ```
 
+   **Hangi config?** Depo kökündeki `tamga.yaml` yalnızca boş örnek paketi (`platforms/example_ic`) gösterir;
+   AD5941 için her komutta `examples/ad5941_demo/tamga.yaml` verilir (`check-config`, `search --config`, `serve
+   --config`, `platform list --config`). Config verilmeyen komutlar çalışma dizinindeki `tamga.yaml`'ı, yani örnek
+   paketi kullanır.
+
 3. Sunucuyu Claude Code'a ekleyin (yolları mutlak verin; `--scope project` projede `.mcp.json` yazar):
 
 ```bash
@@ -399,10 +404,18 @@ config OK
 3. Aynı dokümanın birden çok revizyonu: revizyon sırasından (`0 < 1 < … < A < B`) en yeni önerilir,
    kullanıcı onaylar; sonuç açık `supersedes` listesidir ve kararın kendisi
    `supersedes_provenance` (`user_input`, soru + yanıt) olarak saklanır. Etkileşimsiz modda karar
-   varsayımdır, provenance'ı yoktur. Sonraki init'ler onaylı kararı tekrar sormaz.
+   varsayımdır, provenance'ı yoktur.
 4. Cihaz kimliği, `kind`, `access_model` (ve isteğe bağlı cihaz adı, `Sourced[str]`) dokümandan
    çıkarılmaz: seçenekten veya sorudan gelir, `user_input` provenance'ıyla (`user_asserted`) kaydedilir. Yoksa (`--non-interactive`) çıkış 4,
-   hiçbir dosya yazılmaz. Var olan `platform.yaml`'daki değerler korunur.
+   hiçbir dosya yazılmaz.
+   **Var olan `platform.yaml`'daki onaylar sessizce yeniden kullanılmaz:** init önce hepsini (cihaz bilgileri,
+   revizyon kararları, kullanıcının bildirdiği kaynak türleri, `decisions` kayıtları, önekler, onaylı bus/adres
+   bilgileri; kayıtlıysa tarihleriyle) listeler ve "bu onayları koruyayım mı?" diye sorar. "no" → sıfırdan
+   init (yalnızca dış kaynakların yol + sha256 kayıtları kalır). `--non-interactive`'de soru sorulamaz: onaylar
+   korunur, liste uyarı ve varsayım olarak raporlanır.
+   **Eksik kaynak:** önceki `platform.yaml`'daki bir kaynak artık diskte yoksa veya içeriği değiştiyse (sha256),
+   ona dayanan hiçbir bilgi taşınmaz (bloklar, komut kodları, önekler, genişlikler, onay kayıtları); kaydı
+   (yol + sha256) kalır, düşürülenler sayıyla raporlanır.
 5. Header'dan gelen bloklar ve SPI komut kodları (`SPICMD_*`) cihaza `exact` olarak girer. Header'ın
    ad önekleri (`REG_<BLOK>_`, `RegisterParseResult.prefix_candidates`) yalnızca **önerilir** (kaynak
    satırlarıyla); kullanıcı onaylarsa `vendor_prefixes`'e yazılır. Onaysız önek normalizasyona girmez;
@@ -411,6 +424,15 @@ config OK
    **önerilir** (sayfa atfıyla, `cited`); yalnızca kullanıcı onaylarsa yazılır. Etkileşimsiz modda
    öneri raporlanır, alan boş kalır. Hiçbir değer ezberden doldurulmaz.
 7. `.index/coverage.json` ve `.index/init_report.json` yazılır.
+
+**Onay kayıtları (`decisions`).** Kullanıcının her onayı (önekler, bus/adres bilgisi, register genişlikleri)
+`platform.yaml`'da **bir kez** `DecisionRecord` olarak durur: `id`, soru, yanıt, tarih (`given_at`), neye uygulandığı
+(`applies_to`), ortak kural ve ortak dayanaklar (`shared_bases`, ör. `ad5940.c:852/860/949/974`). Onayladığı her
+bilgi kendi dayanaklarına ek olarak `{origin: decision, decision_id: …}` referansı taşır. `PlatformManifest.resolve`
+referansı çözerek tam provenance'ı (kullanıcı onayı + ortak dayanaklar) üretir; araçlar her zaman çözülmüş halini
+gösterir. Doğrulayıcı bilinmeyen referansı ve çözüldüğünde iki farklı dosya + onay şartını sağlamayan
+`corroborated` türetmeyi reddeder. Yükleme anında, dayandığı bir dosya eksik veya değişmiş olan genişlik
+kullanılmaz (`tamga.platform.build.width_status`).
 
 `check-config` sırası: YAML → `ProjectConfig` doğrulaması → yolların varlığı → paketlerin
 yüklenmesi, cihaz/board seçimi ve `core_api_version` uyumu → toolchain ve etkin analizörlerin
@@ -684,6 +706,9 @@ bağlı reset, ADIID = 0x4144 `[s. 28, Tablo 12]` ve PARTID = 0x550 `[s. 28, Tab
 yazmayan davranışlar (SPI mod numarası, çok baytlı verinin bayt sırası, reset sonrası ilk erişime kadar süre)
 port belgesinde `FACT_MISSING` olarak durur; değer uydurulmadı. `test/` altındaki simülasyon portu sürücüyü host'ta
 çalıştırır (`tests/test_demo.py`).
+
+**Config:** demo ve AD5941 için `examples/ad5941_demo/tamga.yaml` (kökteki `tamga.yaml` örnek paket içindir;
+`run_demo.py` varsayılan olarak demo config'ini kullanır, `--config` ile değiştirilebilir).
 
 **Demo şu an onay bekliyor.** Register veri genişlikleri ve adres genişliği gerçek paketin `platform.yaml`'ında
 yok: init'in bu önerilerini mühendis kendisi etkileşimli onaylamalıdır (aşağıdaki kural). Onaya kadar
@@ -994,6 +1019,14 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
     `SOURCE_CONFLICT` (o register'a hiçbir şey üretilmez). Erişim hiçbir kaynakta yoksa yazma fonksiyonu üretilir
     ama "access stated by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısıyla işaretlenir.
 26. **Ajan onay sorularını yanıtlamaz** (kullanıcı kararı; §10 "Kural"). Betikli girdi yalnızca testlerde.
+28. **Eksik kaynağa dayanan bilgi taşınmaz** (kullanıcı kararı). Init, önceki `platform.yaml`'dan yalnızca
+    dayandığı dosyalar hâlâ mevcut ve aynı olan bilgileri taşır; araçlar da yükleme anında aynı kontrolü yapar,
+    böylece elle düzenlenmiş bir `platform.yaml` eksik bir kaynağın bilgisini geri getiremez.
+29. **Önceki onaylar sorulmadan yeniden kullanılmaz** (kullanıcı kararı). `--non-interactive`'de sorulamadığı için
+    korunur ve uyarıyla listelenir (ajanın kararı; onaylanmadı, bkz. faz raporu).
+30. **Onay tek kayıt** (kullanıcı kararı): `decisions` + referans; AD5941 için onaylı bir kopyada `platform.yaml`
+    ≈12.000 satırdan ≈4.600 satıra iner (kalanlar register başına kendi dayanakları: header satırı ve datasheet
+    sayfası). Küçük aralık eşlemeleri tek satır yazılır.
 27. **Reset farkı = çelişki (karar (a)).** Header'ın reset değeri bu paket için toptan güvenilmez sayılmadı
     (farklılık oranı %6,2); yalnızca farklı olan register'larda iki değer yan yana gösterilir, hiçbiri seçilmez
     ve reset sabiti üretilmez. Datasheet değeri `cited` kalır; yapısal değer `exact` kalır ama tek başına sunulmaz.
@@ -1043,6 +1076,7 @@ Core hiçbir arama motorunu adıyla anmaz ("fts5" dizgesi Core'da geçmez); moto
 | F3-5 | `serve` çıkışı: yalnızca 2 (config okunamaz/şema geçersiz) | eksik araç/paket stderr + `platform_info`; stdout'a tek satır gitmez | `test_serve_starts_despite_missing_tool`, `test_stdout_carries_only_mcp_messages_even_with_startup_problems` |
 | F3-6 | Port sözleşmesi metni (CS çevrimi cihaza özgü) | `PortApiConfig` docstring, `tamga.yaml` yorumu, §7 | — (yalnızca metin) |
 | F3-7 | `SourceKind.C_SOURCE` + `is_reference_code`; `is_structural` artık referans kodunu dışlar | register parser kayıt defterine girmez, aranmaz; init tanır (`content_signature`) | `test_c_source_is_reference_code_not_a_register_source`, `test_init_records_corroborated_widths_from_vendor_code_and_datasheet` |
+| F3-9 | `PlatformManifest.decisions: list[DecisionRecord]` + `DecisionRefProvenance` (`origin: decision`) + `PlatformManifest.resolve` | onay tek kayıt, bilgiler referans verir; `DecisionRecord`'a onaylanan şemaya ek olarak `context`, `applies_to`, `rule` eklendi, `method` kayıtta değil bilgide durur (register başına farklı olabildiği için) | `test_one_decision_record_referenced_by_every_width`, `test_decision_references_are_checked`, `test_decision_record_shape` |
 | F3-8 | `DerivedProvenance.method` (`computed` \| `corroborated` \| `heuristic`) + `conflicts` | corroborated doğrulayıcısı: ≥2 farklı dosyadan document dayanağı, `user_input` onayı, çelişki yok | `test_each_derivation_method_has_its_confidence_and_short_form`, `test_corroborated_is_rejected_without_two_sources_confirmation_or_with_conflict` |
 
 ### Açık kalanlar

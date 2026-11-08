@@ -12,7 +12,7 @@ from tamga.core.enums import Profile, ResultStatus, weakest_confidence
 from tamga.core.envelope import EnvelopeWarning
 from tamga.core.errors import ErrorCode, ToolError
 from tamga.core.provenance import DerivedProvenance, Provenance, confidence_of
-from tamga.platform.build import effective_width
+from tamga.platform.build import effective_width, width_status
 from tamga.platform.check import missing_bus_facts
 from tamga.tools.context import LoadedDevice, ToolContext
 from tamga.tools.models import PlatformInfoInput, PlatformInfoItem, PlatformInfoOutput
@@ -34,6 +34,9 @@ def _missing(ctx: ToolContext, d: LoadedDevice, device: DeviceDefinition) -> lis
     if without:
         shown = ", ".join(without[:5]) + (" …" if len(without) > 5 else "")
         missing.append(f"data width of {len(without)} register(s): {shown}")
+    lost = sorted({w for r in regs if (w := width_status(d.package, r)[1]) is not None})
+    missing += [f"invalidated: {w}" for w in lost]
+    missing += [f"source missing: {path} ({why})" for path, why in sorted(d.package.missing_sources.items())]
     return missing
 
 

@@ -257,8 +257,12 @@ def test_previous_revision_decision_is_kept(fresh_fake_package: Path) -> None:
     assert out.manifest.package.vendor_prefixes == ["REG_FKAFE_", "REG_FKGPIO_"]  # earlier confirmation kept
 
 
-def test_reinit_on_a_clone_without_the_external_header_keeps_it(fresh_fake_package: Path) -> None:
-    """Vendor headers kept out of git (in_repo: false) are absent on a fresh clone; init must not drop them."""
+def test_reinit_on_a_clone_without_the_external_header_drops_what_rests_on_it(fresh_fake_package: Path) -> None:
+    """Vendor headers kept out of git (in_repo: false) are absent on a fresh clone.
+
+    The source entry (path, sha256) stays so the file can be put back, but nothing that rests on it is carried
+    over from the previous platform.yaml: blocks, command codes and naming prefixes are dropped and reported.
+    """
     path = fresh_fake_package / PLATFORM_MANIFEST_FILENAME
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     for s in data["sources"]:
@@ -266,17 +270,21 @@ def test_reinit_on_a_clone_without_the_external_header_keeps_it(fresh_fake_packa
             s["in_repo"] = False
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     before = load_package(fresh_fake_package).manifest
+    assert [b.name for b in before.devices[0].blocks] == ["FKAFE", "FKGPIO"]
     (fresh_fake_package / "headers" / "fake_afe.h").unlink()
     out = run_init(InitOptions(fresh_fake_package, True), NonInteractivePrompter())
     assert out.exit_code is ExitCode.OK, out.report.errors
     assert out.manifest is not None
     header = next(s for s in out.manifest.sources if s.path.as_posix() == "headers/fake_afe.h")
     assert header == next(s for s in before.sources if s.path.as_posix() == "headers/fake_afe.h")
-    assert any("external source (in_repo: false) not present here" in w for w in out.report.warnings)
-    device, old = out.manifest.devices[0], before.devices[0]
-    assert [b.name for b in device.blocks] == [b.name for b in old.blocks] == ["FKAFE", "FKGPIO"]
-    assert device.bus_protocol == old.bus_protocol
-    assert out.manifest.package.vendor_prefixes == before.package.vendor_prefixes
+    assert any("its entry (path, sha256) is kept, but no fact" in w for w in out.report.warnings)
+    device = out.manifest.devices[0]
+    assert device.blocks == []
+    assert device.bus_protocol is None or device.bus_protocol.command_codes == []
+    assert out.manifest.package.vendor_prefixes == []
+    dropped = next(w for w in out.report.warnings if "not carried over because their source is missing" in w)
+    assert "headers/fake_afe.h (not present)" in dropped and "2 block(s)" in dropped
+    assert any(w.startswith("vendor_prefixes REG_FKAFE_, REG_FKGPIO_ not carried over") for w in out.report.warnings)
 
 
 def test_missing_in_repo_source_is_not_kept(fresh_fake_package: Path) -> None:

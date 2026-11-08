@@ -40,7 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from tamga.constants import CLI_NAME, CORE_API_VERSION
 from tamga.core.device import (
@@ -53,8 +53,16 @@ from tamga.core.device import (
 )
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
 from tamga.core.exit_codes import ExitCode
-from tamga.core.platform_package import CoverageSummary, PackageInfo, PlatformManifest, SourceEntry
-from tamga.core.provenance import DocumentProvenance, Provenance, Sourced, UserInputProvenance, format_provenance
+from tamga.core.platform_package import CoverageSummary, DecisionRecord, PackageInfo, PlatformManifest, SourceEntry
+from tamga.core.provenance import (
+    DecisionRefProvenance,
+    DerivedProvenance,
+    DocumentProvenance,
+    Provenance,
+    Sourced,
+    UserInputProvenance,
+    format_provenance,
+)
 from tamga.core.search import SearchFilters
 from tamga.core.search_fusion import FederatedDocumentIndex
 from tamga.platform import store
@@ -63,6 +71,7 @@ from tamga.platform.build import (
     PackageError,
     RegisterBuild,
     build_register_database,
+    document_roots,
     index_documents,
     load_package,
     open_provider,
@@ -170,9 +179,33 @@ class _Ctx:
     registries: Registries
     now: datetime
     previous: Package | None
+    discarded: Package | None = None
+    """The previous package when the user chose not to keep its approvals (its source entries still count)."""
+    missing: dict[str, str] = field(default_factory=dict)
+    """Previous sources that cannot back a fact now: path → why (not present / changed)."""
+    decisions: list[DecisionRecord] = field(default_factory=list)
 
     def user(self, context: str) -> UserInputProvenance:
         return UserInputProvenance(context=f"platform init: {context}", given_at=self.now)
+
+    def decide(self, slug: str, question: str, answer: str, applies_to: list[str], **extra: Any) -> DecisionRecord:
+        """Record one answer of the user once; facts refer to it by id."""
+        base = f"{slug}-{self.now.strftime('%Y%m%dt%H%M%Sz')}"
+        known = {d.id for d in self.decisions}
+        ident, n = base, 2
+        while ident in known:
+            ident, n = f"{base}-{n}", n + 1
+        record = DecisionRecord(
+            id=ident, question=question, answer=answer, given_at=self.now, applies_to=applies_to, **extra
+        )
+        self.decisions.append(record)
+        return record
+
+    def supported(self, p: Provenance) -> bool:
+        """False when ``p`` (decisions resolved against the previous manifest) rests on a missing source."""
+        prev = self.previous or self.discarded
+        resolved = prev.manifest.resolve(p) if prev is not None else p
+        return not any(r.file in self.missing for r in document_roots(resolved))
 
     def ask(self, question: str, proposal: str | None, choices: list[str] | None = None) -> str | None:
         answer = self.prompter.ask(question, proposal, choices)
@@ -284,18 +317,101 @@ def _kept_external_sources(ctx: _Ctx, found: set[Path]) -> list[SourceEntry]:
     They stay in ``platform.yaml`` unchanged (path, hash, decisions) with a warning; dropping them
     would silently lose the facts they provide. A missing ``in_repo: true`` source is not kept.
     """
-    if ctx.previous is None:
+    prev = ctx.previous or ctx.discarded
+    if prev is None:
         return []
     kept: list[SourceEntry] = []
-    for s in ctx.previous.manifest.sources:
+    for s in prev.manifest.sources:
         if s.path in found or s.in_repo or (ctx.root / s.path).is_file():
             continue
         kept.append(s)
         ctx.report.warnings.append(
-            f"{s.path.as_posix()}: external source (in_repo: false) not present here; kept from the previous "
-            "platform.yaml; facts it provides stay as recorded"
+            f"{s.path.as_posix()}: external source (in_repo: false) not present here; its entry (path, sha256) is "
+            "kept, but no fact that rests on it is carried over (source missing)"
         )
     return kept
+
+
+def _missing_sources(ctx: _Ctx, found: dict[Path, str]) -> dict[str, str]:
+    """Previous sources that are absent now or whose content changed (path → why)."""
+    prev = ctx.previous or ctx.discarded
+    out: dict[str, str] = {}
+    for s in prev.manifest.sources if prev is not None else []:
+        digest = found.get(s.path)
+        if digest is None:
+            out[s.path.as_posix()] = "not present"
+        elif digest != s.sha256:
+            out[s.path.as_posix()] = "changed (sha256 differs from the previous platform.yaml)"
+    return out
+
+
+def _previous_approvals(prev: PlatformManifest) -> list[str]:
+    """Human decisions stored in a previous platform.yaml, one line each with its date when recorded."""
+    lines: list[str] = []
+    for d in prev.devices:
+        for label, fact in (("name", d.name), ("kind", d.kind), ("access_model", d.access_model)):
+            if fact is not None and isinstance(fact.provenance, UserInputProvenance):
+                lines.append(f"device {d.id} {label} = {fact.value} ({fact.provenance.given_at:%Y-%m-%d %H:%M} UTC)")
+    for s in prev.sources:
+        if isinstance(s.supersedes_provenance, UserInputProvenance):
+            lines.append(
+                f"{s.doc_id} Rev. {s.revision} supersedes {', '.join(s.supersedes)} "
+                f"({s.supersedes_provenance.given_at:%Y-%m-%d %H:%M} UTC)"
+            )
+        elif s.recognition is RecognitionMethod.USER_DECLARED:
+            lines.append(f"source {s.path.as_posix()} declared as {s.kind.value} (no date recorded)")
+    decided = {a for dec in prev.decisions for a in dec.applies_to}
+    for dec in prev.decisions:
+        lines.append(f"{dec.question} -> {dec.answer} ({dec.given_at:%Y-%m-%d %H:%M} UTC, decision {dec.id})")
+    if prev.package.vendor_prefixes and "package.vendor_prefixes" not in decided:
+        lines.append(f"vendor_prefixes = {', '.join(prev.package.vendor_prefixes)} (no date recorded)")
+    for d in prev.devices:
+        bp, ra = d.bus_protocol, d.register_addressing
+        facts: tuple[tuple[str, Sourced[Any] | None], ...] = (
+            ("bus_protocol.spi_mode", bp.spi_mode if bp else None),
+            ("bus_protocol.max_clock_hz", bp.max_clock_hz if bp else None),
+            ("register_addressing.address_width_bits", ra.address_width_bits if ra else None),
+        )
+        for label, confirmed in facts:
+            if confirmed is not None and f"devices.{d.id}.{label}" not in decided:
+                lines.append(f"device {d.id} {label} = {confirmed.value} confirmed earlier (no date recorded)")
+        legacy = [
+            o
+            for o in (ra.data_width_overrides if ra else [])
+            if any(isinstance(b, UserInputProvenance) for b in getattr(o.data_width_bits.provenance, "based_on", []))
+        ]
+        if legacy:
+            dates = sorted(
+                {
+                    f"{b.given_at:%Y-%m-%d %H:%M} UTC"
+                    for o in legacy
+                    for b in getattr(o.data_width_bits.provenance, "based_on", [])
+                    if isinstance(b, UserInputProvenance)
+                }
+            )
+            lines.append(f"device {d.id}: data widths of {len(legacy)} register(s) confirmed ({', '.join(dates)})")
+    return lines
+
+
+def _ask_keep_approvals(ctx: _Ctx) -> None:
+    """List the previous approvals with their dates and ask whether to keep them (never kept silently)."""
+    if ctx.previous is None:
+        return
+    lines = _previous_approvals(ctx.previous.manifest)
+    if not lines:
+        return
+    listing = "; ".join(lines)
+    question = f"the existing platform.yaml holds these earlier approvals: {listing}. Keep these approvals?"
+    answer = ctx.ask(question, "yes", ["yes", "no"])
+    if not ctx.prompter.interactive:
+        ctx.report.warnings.append(
+            "earlier approvals kept without asking (--non-interactive): "
+            + listing
+            + "; run init interactively to review"
+        )
+    if answer == "no":
+        ctx.report.warnings.append("earlier approvals discarded on request: " + listing)
+        ctx.discarded, ctx.previous = ctx.previous, None
 
 
 def _resolve_revisions(ctx: _Ctx, sources: list[SourceEntry]) -> list[SourceEntry] | None:
@@ -374,14 +490,66 @@ def _device(ctx: _Ctx, opts: InitOptions, proposal_id: str | None) -> DeviceDefi
             name=name,
             kind=kind,
             access_model=access,
-            register_addressing=prev.register_addressing if prev else None,
-            bus_protocol=prev.bus_protocol if prev else None,
-            endianness=prev.endianness if prev else None,
-            blocks=prev.blocks if prev else [],
+            **(_carried(ctx, prev) if prev else {}),
         )
     except ValidationError as exc:
         ctx.report.errors.append(f"device: {exc.errors()[0]['msg']}")
         return None
+
+
+def _carried(ctx: _Ctx, prev: DeviceDefinition) -> dict[str, Any]:
+    """Facts of the previous device that still rest on present sources; the rest is dropped and reported."""
+    dropped: list[str] = []
+
+    def keep(label: str, fact: Any) -> Any:
+        if fact is None or ctx.supported(fact.provenance):
+            return fact
+        dropped.append(label)
+        return None
+
+    ra = prev.register_addressing
+    addressing = None
+    if ra is not None:
+        overrides = [o for o in ra.data_width_overrides if ctx.supported(o.data_width_bits.provenance)]
+        if len(overrides) != len(ra.data_width_overrides):
+            dropped.append(f"{len(ra.data_width_overrides) - len(overrides)} data width(s)")
+        addressing = RegisterAddressing(
+            address_width_bits=keep("register address width", ra.address_width_bits),
+            default_data_width_bits=keep("default data width", ra.default_data_width_bits),
+            data_width_overrides=overrides,
+            address_stride=keep("address stride", ra.address_stride),
+            auto_increment=keep("auto increment", ra.auto_increment),
+        )
+    bp = prev.bus_protocol
+    bus = None
+    if bp is not None:
+        codes = [c for c in bp.command_codes if ctx.supported(c.value.provenance)]
+        phases = [ph for ph in bp.phases if ctx.supported(ph.width_bits.provenance)]
+        if len(codes) != len(bp.command_codes):
+            dropped.append(f"{len(bp.command_codes) - len(codes)} bus command code(s)")
+        if len(phases) != len(bp.phases):
+            dropped.append(f"{len(bp.phases) - len(phases)} bus phase(s)")
+        bus = BusProtocol(
+            phases=phases,
+            command_codes=codes,
+            spi_mode=keep("spi_mode", bp.spi_mode),
+            max_clock_hz=keep("max_clock_hz", bp.max_clock_hz),
+            i2c_address=keep("i2c_address", bp.i2c_address),
+        )
+    blocks = [b for b in prev.blocks if ctx.supported(b.provenance)]
+    if len(blocks) != len(prev.blocks):
+        dropped.append(f"{len(prev.blocks) - len(blocks)} block(s)")
+    if dropped:
+        why = ", ".join(f"{path} ({reason})" for path, reason in sorted(ctx.missing.items()))
+        ctx.report.warnings.append(
+            f"device {prev.id}: not carried over because their source is missing ({why}): " + ", ".join(dropped)
+        )
+    return {
+        "register_addressing": addressing,
+        "bus_protocol": bus,
+        "endianness": keep("endianness", prev.endianness),
+        "blocks": blocks,
+    }
 
 
 _SPI_MODE = re.compile(r"\bSPI\s+mode\s*([0-3])\b", re.I)
@@ -436,6 +604,13 @@ def _propose_bus(ctx: _Ctx, pkg: Package, device: DeviceDefinition) -> DeviceDef
             ctx.report.proposals.append(f"{text} (not written: needs confirmation, run init interactively)")
             continue
         if ctx.prompter.ask(f"accept {text}?", "yes", ["yes", "no"]) == "yes":
+            ctx.decide(
+                f"bus-{name.replace('_', '-')}",
+                f"accept {text}?",
+                "yes",
+                [f"devices.{device.id}.bus_protocol.{name}"],
+                shared_bases=[prov],
+            )
             updates[name] = (
                 Sourced[SpiMode](value=value, provenance=prov)
                 if isinstance(value, SpiMode)
@@ -474,6 +649,13 @@ def _propose_addressing(ctx: _Ctx, pkg: Package, device: DeviceDefinition, build
                     ctx.report.proposals.append(f"{text} (not written: needs confirmation, run init interactively)")
                 elif ctx.prompter.ask(f"accept {text}?", "yes", ["yes", "no"]) == "yes":
                     updates["address_width_bits"] = Sourced[int](value=int(m.group(1)), provenance=item.provenance)
+                    ctx.decide(
+                        "address-width",
+                        f"accept {text}?",
+                        "yes",
+                        [f"devices.{device.id}.register_addressing.address_width_bits"],
+                        shared_bases=[item.provenance],
+                    )
                 break
         if not addressing.data_width_overrides and addressing.default_data_width_bits is None:
             registers = list(build.database.registers(package_id=pkg.id, device_id=device.id))
@@ -499,12 +681,72 @@ def _propose_addressing(ctx: _Ctx, pkg: Package, device: DeviceDefinition, build
                     ctx.prompter.ask(question, None)
                     ctx.report.proposals.append(f"{text} (not written: needs confirmation, run init interactively)")
                 elif ctx.prompter.ask(question, "yes", ["yes", "no"]) == "yes":
-                    updates["data_width_overrides"] = proposal.confirmed(ctx.user(f"{question} -> yes"))
+                    shared, shared_rule = proposal.shared()
+                    decision = ctx.decide(
+                        "data-widths",
+                        question,
+                        "yes",
+                        [f"devices.{device.id}.register_addressing.data_width_overrides"],
+                        rule=shared_rule,
+                        shared_bases=shared,
+                    )
+                    updates["data_width_overrides"] = proposal.confirmed_by(decision.id)
     finally:
         provider.close()
     if not updates:
         return device
     return device.model_copy(update={"register_addressing": addressing.model_copy(update=updates)})
+
+
+def _carried_prefixes(ctx: _Ctx) -> list[str]:
+    """Previous vendor prefixes, unless the source they came from is missing (then dropped and reported)."""
+    if ctx.previous is None or not ctx.previous.manifest.package.vendor_prefixes:
+        return []
+    prev = ctx.previous.manifest
+    decision = next((d for d in prev.decisions if "package.vendor_prefixes" in d.applies_to), None)
+    if decision is not None:
+        lost = sorted({r.file for b in decision.shared_bases for r in document_roots(b) if r.file in ctx.missing})
+    else:  # recorded before decisions existed: the prefixes came from a C header, which one is not known
+        lost = sorted(
+            s.path.as_posix()
+            for s in prev.sources
+            if s.kind is SourceKind.C_HEADER and s.path.as_posix() in ctx.missing
+        )
+    if lost:
+        ctx.report.warnings.append(
+            f"vendor_prefixes {', '.join(prev.package.vendor_prefixes)} not carried over: "
+            f"source missing ({', '.join(lost)})"
+        )
+        return []
+    return list(prev.package.vendor_prefixes)
+
+
+def _used(ctx: _Ctx, device: DeviceDefinition) -> list[DecisionRecord]:
+    """Recorded decisions that something in the manifest still refers to (or that apply to the package)."""
+    refs = {
+        b.decision_id
+        for derived in _derived_in(device)
+        for b in derived.based_on
+        if isinstance(b, DecisionRefProvenance)
+    }
+    # A decision referenced by facts lives as long as one of them; the others (prefixes, bus facts, address
+    # width) carry their source in shared_bases and were already dropped with it.
+    return [
+        d for d in ctx.decisions if d.id in refs or not any(a.endswith("data_width_overrides") for a in d.applies_to)
+    ]
+
+
+def _derived_in(node: Any) -> list[DerivedProvenance]:
+    out: list[DerivedProvenance] = []
+    if isinstance(node, DerivedProvenance):
+        out.append(node)
+    if isinstance(node, BaseModel):
+        for name in type(node).model_fields:
+            out += _derived_in(getattr(node, name))
+    elif isinstance(node, list | tuple):
+        for item in node:
+            out += _derived_in(item)
+    return out
 
 
 def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | None = None) -> InitOutcome:
@@ -516,12 +758,15 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
         return InitOutcome(ExitCode.INVALID_INPUT, report)
     registries = registries or default_registries()
     ctx = _Ctx(root, prompter, report, registries, datetime.now(UTC), _previous(root))
+    _ask_keep_approvals(ctx)
     recognized, unknown = recognize(root, registries)
     report.unrecognized = [u.as_posix() for u in unknown]
     sources: list[SourceEntry] = []
     identities: list[PdfIdentity] = []
+    found: dict[Path, str] = {}
     for rec in recognized:
         digest = store.sha256_of(root / rec.path)
+        found[rec.path] = digest
         reused = _reuse(ctx, rec.path)
         if reused is not None:
             entry: SourceEntry | None = reused.model_copy(update={"sha256": digest})
@@ -544,7 +789,14 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
                 "score": entry.recognition_score,
             }
         )
+    ctx.missing = _missing_sources(ctx, found)
     sources += _kept_external_sources(ctx, {s.path for s in sources})
+    if ctx.previous is not None:
+        ctx.decisions = [
+            d
+            for d in ctx.previous.manifest.decisions
+            if all(r.file not in ctx.missing for b in d.shared_bases for r in document_roots(b))
+        ]
     resolved = _resolve_revisions(ctx, sources)
     proposal_id = next((i.doc_id.value for i in identities if i.kind is SourceKind.PDF_DATASHEET), None)
     device = _device(ctx, opts, proposal_id)
@@ -565,11 +817,11 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
         version=prev_pkg.version if prev_pkg else "0.1.0",
         core_api_version=prev_pkg.core_api_version if prev_pkg else core_api_range(),
         description=prev_pkg.description if prev_pkg else None,
-        vendor_prefixes=prev_pkg.vendor_prefixes if prev_pkg else [],
+        vendor_prefixes=_carried_prefixes(ctx),
         placeholder_tokens=prev_pkg.placeholder_tokens if prev_pkg else [],
     )
     try:
-        draft = PlatformManifest(package=info, devices=[device], sources=resolved)
+        draft = PlatformManifest(package=info, devices=[device], sources=resolved, decisions=_used(ctx, device))
     except ValidationError as exc:
         report.errors.append(f"platform.yaml would be invalid: {exc.errors()[0]['msg']}")
         return InitOutcome(ExitCode.INVALID_INPUT, report)
@@ -594,6 +846,13 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
             )
         elif ctx.prompter.ask(question, "yes", ["yes", "no"]) == "yes":
             info = info.model_copy(update={"vendor_prefixes": [c.prefix for c in candidates]})
+            ctx.decide(
+                "vendor-prefixes",
+                question,
+                "yes",
+                ["package.vendor_prefixes"],
+                shared_bases=[c.provenance for c in candidates],
+            )
             # the register database is rebuilt so its naming rules include the confirmed prefixes
             build = build_register_database(Package(root, draft.model_copy(update={"package": info})), registries)
     updates: dict[str, Any] = {"blocks": build.blocks() or device.blocks}
@@ -603,7 +862,7 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
         if not bp.command_codes:
             updates["bus_protocol"] = bp.model_copy(update={"command_codes": codes})
     device = device.model_copy(update=updates)
-    manifest = PlatformManifest(package=info, devices=[device], sources=resolved)
+    manifest = PlatformManifest(package=info, devices=[device], sources=resolved, decisions=_used(ctx, device))
     comments = _comments(report)
     write_manifest(root, manifest, comments)
     pkg = Package(root, manifest)
@@ -626,6 +885,7 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
         devices=[device],
         sources=resolved,
         coverage=CoverageSummary.model_validate(coverage.summary().model_dump()),
+        decisions=_used(ctx, device),
     )
     report.questions = list(prompter.log)
     write_manifest(root, manifest, _comments(report))

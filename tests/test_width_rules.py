@@ -229,9 +229,21 @@ def test_init_records_corroborated_widths_from_vendor_code_and_datasheet(tmp_pat
     afecon = widths["FKAFECON"]  # 0x2000, datasheet "Reset: 0x00080000" (8 digits) + vendor 0x1000..0x2FFF
     assert afecon.value == 32 and confidence_of(afecon.provenance) is Confidence.EXACT
     assert isinstance(afecon.provenance, DerivedProvenance)
-    kinds = {getattr(b, "source_kind", None) for b in afecon.provenance.based_on}
+    # stored: own bases + one reference to the single decision record (no repeated confirmation / vendor lines)
+    stored = {getattr(b, "source_kind", None) or b.origin for b in afecon.provenance.based_on}
+    assert stored == {SourceKind.C_HEADER, SourceKind.PDF_DATASHEET, "decision"}
+    [decision] = [d for d in pkg.manifest.decisions if any(a.endswith("data_width_overrides") for a in d.applies_to)]
+    assert decision.answer == "yes" and [b.lines.start for b in decision.shared_bases] == [12, 26]  # type: ignore[union-attr]
+    assert all(
+        any(getattr(b, "decision_id", None) == decision.id for b in o.data_width_bits.provenance.based_on)  # type: ignore[union-attr]
+        for o in addressing.data_width_overrides
+    )
+    # resolved: header + vendor code + data sheet + the user's confirmation, as before
+    resolved = pkg.manifest.resolve(afecon.provenance)
+    assert isinstance(resolved, DerivedProvenance) and confidence_of(resolved) is Confidence.EXACT
+    kinds = {getattr(b, "source_kind", None) for b in resolved.based_on}
     assert {SourceKind.C_HEADER, SourceKind.C_SOURCE, SourceKind.PDF_DATASHEET} <= kinds
-    assert any(b.origin == "user_input" for b in afecon.provenance.based_on)
+    assert any(b.origin == "user_input" and decision.id in b.context for b in resolved.based_on)
     trig = widths["FKSEQ_TRIGSEL"]  # no reset printed in the datasheet: vendor rule only
     assert trig.value == 32 and confidence_of(trig.provenance) is Confidence.HEURISTIC
 
