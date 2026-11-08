@@ -35,6 +35,11 @@ ENTRY_POINT_PDF_BACKENDS: Final = f"{PACKAGE_NAME}.pdf_backends"
 DIRECTORY_PLUGIN_ATTRIBUTE: Final = f"{PACKAGE_NAME.upper()}_PLUGINS"
 """Module-level list a directory-scanned plugin module exposes (e.g. ``TAMGA_PLUGINS``)."""
 
+SESSION_DIRNAME: Final = f".{PACKAGE_NAME}/sessions"
+"""Per-session call records, relative to the project config's folder (read by Phase 4 hooks)."""
+SESSION_DIR_ENV: Final = f"{PACKAGE_NAME.upper()}_SESSION_DIR"
+"""Environment variable overriding the session directory of ``serve``."""
+
 LOGGER_NAME: Final = PACKAGE_NAME
 LOG_EXTRA_KEY: Final = PACKAGE_NAME
 """Attribute of a ``logging.LogRecord`` that carries the structured payload."""

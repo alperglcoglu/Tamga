@@ -1,9 +1,12 @@
-"""MCP server (MCP Python SDK v2 ``MCPServer``): tool signatures and registration.
+"""MCP server (MCP Python SDK v2 ``MCPServer``, stdio): tool registration and dispatch.
 
-Layer: tools (thin MCP adapter; transport stdio first, Streamable HTTP in Phase 9). Tool
-bodies arrive in Phase 3+. Each
-function documents *when* the agent should call it. In Phase 1 every body raises
-``NotImplementedError``; :func:`build_server` only registers the signatures.
+Layer: tools (thin MCP adapter; Streamable HTTP in Phase 9). The functions below document *when* the
+agent should call each tool; their docstrings become the MCP tool descriptions. :func:`build_server`
+registers one wrapper per tool bound to a :class:`~tamga.tools.context.ToolContext`: it opens a call
+scope (call id for the structured log), runs the tool body, and hands the envelope to
+:func:`tamga.tools.output.finish` (size limit, paging, profile, session record). Tools of later phases
+(``memory_profile``, ``protocol_decode``, ``model_footprint``) answer with a ``NOT_IMPLEMENTED`` error
+envelope. Without a context (``build_server()``), every tool answers ``CONFIG_INVALID``.
 """
 
 from __future__ import annotations
@@ -12,9 +15,17 @@ from collections.abc import Callable
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult
+from pydantic import BaseModel
 
 from tamga.constants import PACKAGE_VERSION, PRODUCT_NAME, SLOGAN
+from tamga.core.enums import Profile
+from tamga.core.envelope import ResultEnvelope
+from tamga.core.errors import ErrorCode, ToolError
+from tamga.core.structured_log import call_scope
 from tamga.core.tool_names import ToolName
+from tamga.tools import analyze, codegen, compile, doc_tools, platform_tools, register_tools
+from tamga.tools.context import ToolContext
 from tamga.tools.models import (
     CompileCheckInput,
     CompileCheckOutput,
@@ -36,7 +47,7 @@ from tamga.tools.models import (
     StaticAnalyzeOutput,
 )
 
-_PHASE_MSG = "planned for a later phase"
+_PHASE_MSG = "documentation stub: tools run through build_server(ctx)"
 
 
 def platform_info(params: PlatformInfoInput) -> PlatformInfoOutput:
@@ -134,9 +145,94 @@ TOOL_FUNCTIONS: dict[ToolName, Callable[..., Any]] = {
 }
 
 
-def build_server() -> MCPServer:
-    """Create the ``MCPServer`` and register every tool signature."""
+INPUT_MODELS: dict[ToolName, type[BaseModel]] = {
+    ToolName.PLATFORM_INFO: PlatformInfoInput,
+    ToolName.REGISTER_LOOKUP: RegisterLookupInput,
+    ToolName.REGISTER_GENERATE_HEADER: RegisterGenerateHeaderInput,
+    ToolName.DOC_SEARCH: DocSearchInput,
+    ToolName.COMPILE_CHECK: CompileCheckInput,
+    ToolName.STATIC_ANALYZE: StaticAnalyzeInput,
+    ToolName.MEMORY_PROFILE: MemoryProfileInput,
+    ToolName.PROTOCOL_DECODE: ProtocolDecodeInput,
+    ToolName.MODEL_FOOTPRINT: ModelFootprintInput,
+}
+PLANNED_PHASE: dict[ToolName, int] = {
+    ToolName.MEMORY_PROFILE: 6,
+    ToolName.PROTOCOL_DECODE: 7,
+    ToolName.MODEL_FOOTPRINT: 7,
+}
+
+
+def run_tool(ctx: ToolContext | None, name: ToolName, params: Any) -> CallToolResult:
+    """Run one tool body and turn its envelope into the MCP result (also used by tests)."""
+    from tamga.tools.output import finish
+
+    profile = getattr(params, "profile", None)
+    arguments = params.model_dump(mode="json", exclude_defaults=True)
+    if ctx is None:
+        env: ResultEnvelope[Any] = ResultEnvelope[Any].failure(
+            ToolError.of(ErrorCode.CONFIG_INVALID, "the server was started without a project config"),
+            profile or Profile.STANDARD,
+        )
+        return _bare(env)
+    profile = ctx.profile(profile)
+    if name in PLANNED_PHASE:
+        env = ResultEnvelope[Any].failure(
+            ToolError.of(ErrorCode.NOT_IMPLEMENTED, f"{name.value} is planned for phase {PLANNED_PHASE[name]}"),
+            profile,
+        )
+        return finish(ctx, name, arguments, env)
+    try:
+        if name is ToolName.PLATFORM_INFO:
+            return finish(ctx, name, arguments, platform_tools.platform_info(ctx, params))
+        if name is ToolName.REGISTER_LOOKUP:
+            return finish(ctx, name, arguments, register_tools.register_lookup(ctx, params))
+        if name is ToolName.REGISTER_GENERATE_HEADER:
+            return finish(ctx, name, arguments, codegen.register_generate_header(ctx, params))
+        if name is ToolName.DOC_SEARCH:
+            env, offset = doc_tools.doc_search(ctx, params)
+            return finish(ctx, name, arguments, env, offset=offset, pageable=True)
+        if name is ToolName.COMPILE_CHECK:
+            return finish(ctx, name, arguments, compile.compile_check(ctx, params))
+        if name is ToolName.STATIC_ANALYZE:
+            return finish(ctx, name, arguments, analyze.static_analyze(ctx, params))
+    except ValueError as exc:
+        env = ResultEnvelope[Any].failure(ToolError.of(ErrorCode.INVALID_ARGUMENT, str(exc)), profile)
+        return finish(ctx, name, arguments, env)
+    raise AssertionError(f"unhandled tool {name}")
+
+
+def _bare(env: ResultEnvelope[Any]) -> CallToolResult:
+    import json
+
+    from mcp.types import TextContent
+
+    from tamga.tools.output import render
+
+    payload = render(env, env.profile)
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+        structured_content=payload,
+        is_error=True,
+    )
+
+
+def _wrapper(ctx: ToolContext | None, name: ToolName) -> Callable[..., CallToolResult]:
+    model = INPUT_MODELS[name]
+
+    def tool(params: Any) -> CallToolResult:
+        with call_scope():
+            return run_tool(ctx, name, params if isinstance(params, model) else model.model_validate(params))
+
+    tool.__name__ = name.value
+    tool.__doc__ = TOOL_FUNCTIONS[name].__doc__
+    tool.__annotations__ = {"params": model, "return": CallToolResult}
+    return tool
+
+
+def build_server(ctx: ToolContext | None = None) -> MCPServer:
+    """Create the ``MCPServer`` with every tool bound to ``ctx``."""
     server = MCPServer(name=PRODUCT_NAME, version=PACKAGE_VERSION, instructions=f"{PRODUCT_NAME} — {SLOGAN}")
-    for name, fn in TOOL_FUNCTIONS.items():
-        server.tool(name=name.value)(fn)
+    for name in TOOL_FUNCTIONS:
+        server.tool(name=name.value, structured_output=False)(_wrapper(ctx, name))
     return server
