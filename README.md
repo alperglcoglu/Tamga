@@ -217,6 +217,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   ├── discovery.py                Paket keşfi: geçersiz paket loglanır ve atlanır.
 │   │   ├── search_service.py           Paketler üzerinde arama (+ uyarılar, en yakın adaylar).
 │   │   ├── manifest_io.py              platform.yaml yazımı (varsayımlar yorum başlığında).
+│   │   ├── datasheet_registers.py      Datasheet register tablolarından cited reset ve erişim (tam tablo kuralı).
 │   │   ├── widths.py                   Register genişliği önerisi: vendor kuralı + datasheet düzeni (corroborated/heuristic).
 │   │   └── store.py                    .index/ düzeni ve JSON dosyaları.
 │   ├── tools/
@@ -273,6 +274,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── fixtures/c/                     Kasıtlı hatalı C dosyaları (sözdizimi, implicit conversion, malloc) ve bastırma dosyası.
     ├── fixtures/vendor/                Sentetik vendor sürücüsü (genişlik kuralı) ve deseni bozulmuş kopyası.
     ├── tool_project.py                 Sentetik SPI (register_json) ve MCU (SVD) paketli proje kurucu.
+    ├── test_datasheet_registers.py     Datasheet tablo ayrıştırma, reset çelişkisi, cited salt-okunur; gerçek AD5941 sayıları.
     ├── test_width_rules.py             c_source çıkarıcısı (fail-closed), derivation method'ları, genişlik önerisi ve geri çekme.
     ├── test_tool_registers.py          register_lookup, register_generate_header; gerçek AD5941 header'ıyla birebir adres/maske.
     ├── test_tool_compile_analyze.py    compile_check (iki toolchain, bastırma, compile_commands) ve static_analyze.
@@ -643,8 +645,8 @@ zarfında `isError` işaretlidir (kod ve hint yine içindedir).
 | Araç | Davranış |
 |---|---|
 | `platform_info` | Proje config'indeki paket/cihaz başına: kind, access_model, bloklar, kaynak sayısı, kapsama özeti, `bus_protocol` (her değer kaynaklı), `missing_facts` (kaynakta olmayan bus/adres/genişlik bilgileri). Başlangıç sorunları (eksik toolchain/analizör/paket) zarfın `warnings`'inde etkilenen araçlarla; zarf `partial`. |
-| `register_lookup` | Yalnızca kimlik eşleşmeleri sonuçtur (§9). Öğe: tanım (adres, genişlik, erişim, reset, alanlar — her biri provenance'lı), cihazın `access_model`'i ve erişimde kullanılan `data_width` (register'ın kendi genişliği veya cihazın `register_addressing`'i, kendi provenance'ıyla). Genişlik yoksa `data_width: null` + `FACT_MISSING`; kaynak çatışmasında iki değer de `conflicts`'te + `SOURCE_CONFLICT`; tanımlayan doküman parçası register'ı/alanını başka cihaza kısıtlıyorsa `DEVICE_SPECIFIC` (status ok). Bulunamazsa `REGISTER_NOT_FOUND` + farklı register adayları + `doc_search` hint'i; yalnızca dokümanda tanımlıysa (`cited_only`) exact değer verilmez, hint tanım sayfasını gösterir. |
-| `register_generate_header` | `memory_mapped`: `<stdint.h>`, `volatile` makrolar, `(1UL << n)` maskeler. `bus_port` (spi/i2c): config'teki port API'yi çağıran `static inline` fonksiyonlar (bir erişim = bir port çağrısı, durum kodu kontrol edilip yukarı taşınır) ve alan başına oku-değiştir-yaz yardımcıları; port API üretilmez, prototipleri `<ad>_port.h`'de. Salt-okunur alan/register'a yazma yardımcısı yok; W1C alan `w1c_` (yalnızca kendi maskesini yazar), read-to-clear `rc_` önekli ve yorumlu; genişliği bilinmeyen register'a yalnızca sabitler + `FACT_MISSING`; çatışmalı register'a hiçbir şey + `SOURCE_CONFLICT`; erişimi kaynakta olmayan register'ların yazma fonksiyonları yorumla işaretlenir + `FACT_MISSING`. Her sabitin üstünde provenance yorumu (`/* [ad5940.h:176–177] */`). |
+| `register_lookup` | Yalnızca kimlik eşleşmeleri sonuçtur (§9). Öğe: tanım (adres, genişlik, erişim, reset, alanlar — her biri provenance'lı), cihazın `access_model`'i ve erişimde kullanılan `data_width` (register'ın kendi genişliği veya cihazın `register_addressing`'i, kendi provenance'ıyla). Genişlik yoksa `data_width: null` + `FACT_MISSING`; kaynak çatışmasında (datasheet detay satırındaki reset değeriyle fark dahil) iki değer de `conflicts`'te + `SOURCE_CONFLICT`; tanımlayan doküman parçası register'ı/alanını başka cihaza kısıtlıyorsa `DEVICE_SPECIFIC` (status ok). Bulunamazsa `REGISTER_NOT_FOUND` + farklı register adayları + `doc_search` hint'i; yalnızca dokümanda tanımlıysa (`cited_only`) exact değer verilmez, hint tanım sayfasını gösterir. |
+| `register_generate_header` | `memory_mapped`: `<stdint.h>`, `volatile` makrolar, `(1UL << n)` maskeler. `bus_port` (spi/i2c): config'teki port API'yi çağıran `static inline` fonksiyonlar (bir erişim = bir port çağrısı, durum kodu kontrol edilip yukarı taşınır) ve alan başına oku-değiştir-yaz yardımcıları; port API üretilmez, prototipleri `<ad>_port.h`'de. Herhangi bir kaynağın (datasheet tablosu dahil, `cited`) salt-okunur dediği alan/register'a yazma yardımcısı yok; reset değeri kaynaklar arasında farklıysa reset sabiti yok, iki değer kaynaklarıyla yorumda; W1C alan `w1c_` (yalnızca kendi maskesini yazar), read-to-clear `rc_` önekli ve yorumlu; genişliği bilinmeyen register'a yalnızca sabitler + `FACT_MISSING`; çatışmalı register'a hiçbir şey + `SOURCE_CONFLICT`; erişimi kaynakta olmayan register'ların yazma fonksiyonları yorumla işaretlenir + `FACT_MISSING`. Her sabitin üstünde provenance yorumu (`/* [ad5940.h:176–177] */`). |
 | `doc_search` | Faz 2 indeksi üzerinde; sonuçlar `cited`, eşleşme katmanı ayrı alan, provenance doküman kimliği/revizyon/PDF ve basılı sayfa/bölüm/tablo/şekil. Filtreler CLI ile aynı. Metin `compact` ≈200, `standard` ≈600 karakter, `full` tam; `text_truncated` kısaltmayı söyler, sayfa bilgisi değişmez. Sayfalama `limit` + `cursor` (`next_cursor`). Cihaza özgü içerik `DEVICE_SPECIFIC` uyarısı. |
 | `compile_check` | Config'teki her toolchain için ayrı derleme (geçici dizin, `-fsyntax-only`/`-c`, link yok); `compile_commands.json` girdisi varsa onun argümanları, yoksa include/define/standart. GCC ailesi `-fdiagnostics-format=json`, diğerleri clang biçimi metin. Bellekteki header'lar diskteki aynı adlı dosyalardan önce gelir. Bulgular dosya/satır/sütun/seviye/kural/mesaj; bastırmalar (`#pragma … diagnostic ignored`, `#pragma diag_suppress`, `cppcheck-suppress`, `NOLINT`, `-w`, `-Wno-…`) flag'i `suppression` olan uyarı bulgusu. Provenance tam komut satırı + gerçek sürüm. Timeout / çıktı limiti / derleyici yok → `TIMEOUT` / `OUTPUT_TOO_LARGE` / `TOOLCHAIN_MISSING`. |
 | `static_analyze` | cppcheck (`misra*` kural seti → `--addon=misra`; kural metni olmadan çalıştığı için `CAPABILITY_MISSING` uyarısı), clang-tidy (`--checks=-*,<kural setleri>`) ve config `rules`'ının deterministik kontrolleri (`forbid_dynamic_alloc`, `forbid_recursion` — yalnız doğrudan özyineleme, `max_function_lines`). Satır içi bastırmalar bulgu; gerekçesiz bastırma `require_justification` ile bulgu. |
@@ -877,13 +879,26 @@ Backlog (Faz 2 ve Faz 3 kapanışında belirlenen; Faz 2'nin "doğal dil sorgusu
 
 | Konu | Ayrıntı | Hedef |
 |---|---|---|
-| Header reset değeri ↔ datasheet farkı | Hem header'da hem datasheet detay satırında (`Address …, Reset: …, Name: X`) olan 144 register'ın **9'unda (%6,2)** reset değeri farklı; adreslerin hiçbiri farklı değil. Farklar: ADIID `0x0`/`0x4144` (s. 28), CHIPID `0x0`/`0x5502` (s. 28), CALDATLOCK `0x0`/`0xDE87A5A0` (s. 48), PSWSTA `0x6000`/`0x0` (s. 83), NSWSTA `0xC00`/`0x0` (s. 84), INTCSEL1 `0x0`/`0x2000` (s. 114), AFEGENINTSTA `0x0`/`0x10` (s. 118), CLKEN1 `0x2C0`/`0x1C0` (s. 134), LOSCTST `0x8F`/`0x88` (s. 136) — header/datasheet. Datasheet yapısal kaynak olmadığı için `SOURCE_CONFLICT` üretmiyor; `register_lookup` header'ın değerini `exact` verir. Nasıl modelleneceği **kullanıcıyla karar bekliyor**. | karar bekliyor |
-| Datasheet register tablolarındaki erişim bilgisi | Detay tablolarının `Access` sütunu (`R`, `R/W`, `W`…) `cited` olarak çıkarılmalı; böylece "herhangi bir kaynak salt-okunur diyorsa yazma yardımcısı üretilmez" kuralı datasheet'i de kapsar. Şu an yalnızca yapısal kaynakların erişim bilgisi kullanılıyor; ADI header'ı erişim taşımadığı için AD5941'de ADIID/CHIPID (datasheet'te `R`) yazma fonksiyonları uyarılı olarak üretiliyor. | planlanan |
+| Datasheet tablosu okunamayan register'lar | Erişim sütunu 152 datasheet register tablosunun 12'sinde okunamıyor (ADCCON, ADCFILTERCON, CLKSEL, GP0CON, HSOSCCON, INTCCLR, LPDACSW0, NSWFULLCON, PWRMOD, SEQCNT, SEQORDER, TRIGSEQ). Nedenler datasheet metninde: eksik satırlar (ADCCON'da bit 28–19, INTCCLR 22→17), bozuk erişim değeri (SEQCNT `R/W1`). Fail-closed: bu register'lar için datasheet'ten erişim çıkarılmaz. | bilgi / planlanan |
 | Datasheet kendi içinde tutarsız | s. 28 Tablo 13: CHIPID reset `0x5502` (revizyon nibble'ı 2), aynı tabloda `Revision` alanının reset'i `0x3`. Demo sürücüsü revizyonu kontrol etmez, yalnızca raporlar. | bilgi |
 | Bayt sırası ve SPI modu | Datasheet çok baytlı verinin bayt sırasını ve CPOL'u yazmıyor (yalnızca oktet içi MSB önce ve kenarlar, s. 17, s. 104); port belgesinde `FACT_MISSING`. Vendor kodu (`ad5940.c`) MSB baytı önce gönderiyor; bu `c_source`'tan şu an okunmuyor. | planlanan |
 | `platform_info` full çıktısı büyük | AD5941'in 203 register'lık genişlik provenance'ı (`platform.yaml` ≈12 bin satır) full profilde çıktı limitini aşıyor (`OUTPUT_TOO_LARGE`, doğru davranış). Ortak dayanakların bir kez yazıldığı sıkıştırılmış provenance biçimi düşünülmeli. | planlanan |
 | Pin fonksiyon tablosundaki cihaz sütunları | Datasheet s. 19–21, `Table 7. Pin Function Descriptions`: `AD5940` / `AD5941` sütunları bir pinin hangi pakette olduğunu söyler; şu an okunmuyor, o sayfalar `DEVICE_SPECIFIC` uyarısı almıyor. | planlanan |
 | Header yorumu ↔ datasheet cihaz uygunluğu çelişkileri | `ad5940.h` satır 4004–4007: `AGPIO_Pin3`–`AGPIO_Pin6` için "only available on AD5941"; datasheet s. 122: "The AD5941 has three GPIO pins, GPIO0-GPIO2", s. 132: "GPIO5 is available on AD5940 only". Bu makrolar register değil kütüphane sabiti olduğu için `SOURCE_CONFLICT` üretmiyor. Header yorumlarındaki cihaz kısıtları çıkarılıp datasheet'teki ifadelerle karşılaştırılmalı. | planlanan |
+
+Faz 3 kapanışında eklenenler (kullanıcı kararları): **datasheet register tabloları** (`tamga.platform.datasheet_registers`):
+detay satırındaki reset değeri ve `Bit Descriptions` tablosundaki satır başına erişim (`R`, `R/W`, `W`, `R/W1C`)
+`cited` olarak okunur. Tablo yalnızca satırlar en üst bitten bit 0'a boşluksuz/örtüşmesiz iniyorsa **tam** sayılır;
+register'ın tamamı yalnızca tam tablo ve tüm satırlar `R` ise salt-okunurdur; alan erişimi satıra bit konumu ve
+genişliğiyle eşlenir (adla değil). AD5941: 152 tablodan 140'ı tam okundu, 12'si okunamadı; header'daki 203
+register'ın 133'ünün tam tablosu var, 11'inin tablosu okunamadı, 59'unun datasheet'te tablosu yok. Datasheet'e göre
+salt-okunur 12 register: ADIID, CHIPID, STATSMEAN, DSWSTA, PSWSTA, NSWSTA, TSWSTA, SEQCRC, SEQTIMEOUT, DATAFIFORD,
+FIFOCNTSTA, GP0IN. **Reset farkları** (karar (a)): yapısal kaynak ile datasheet satırı farklıysa
+`register_lookup` iki değeri provenance'larıyla `conflicts`'te ve `SOURCE_CONFLICT` uyarısıyla döner;
+`register_generate_header` o register için reset sabiti üretmez, iki değeri kaynaklarıyla yorumda gösterir;
+`platform check` uyarı verir ve `coverage.json`'a (`datasheet_tables`, `reset_conflicts`) yazar. AD5941'de 144
+karşılaştırılabilir register'ın 9'u (%6,2) farklı: ADIID, CHIPID, CALDATLOCK, PSWSTA, NSWSTA, INTCSEL1,
+AFEGENINTSTA, CLKEN1, LOSCTST.
 
 Faz 3'te **mevcut** olanlar: altı araç ve MCP stdio sunucusu (`tamga serve`), oturum kaydı, çıktı limiti ve
 sayfalama, `c_source` kaynak türü ve fail-closed genişlik kuralı çıkarıcısı, init'te register adres/veri genişliği
@@ -972,11 +987,16 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 24. **Bellekteki header'lar önce.** `compile_check`'e verilen header'ların dizinleri, config'in include
     dizinlerinden önce gelir; aksi halde diskteki eski bir kopya derlenebilirdi.
 25. **Salt-okunur: herhangi bir kaynak yeter.** Bir register'ı veya alanı herhangi bir kaynak salt-okunur diyorsa
-    (kullanıcı kararı; cited datasheet dahil — datasheet erişiminin çıkarılması backlog'da) yazma yardımcısı
-    üretilmez; yorum salt-okunurluğu söyleyen kaynağı atfeder. İki kaynak farklı erişim değeri söylüyorsa
+    (kullanıcı kararı; cited datasheet tablosu dahil) yazma yardımcısı üretilmez; yorum salt-okunurluğu söyleyen
+    kaynağı atfeder (`/* ADIID is read-only per [AD5940/AD5941 datasheet Rev. G, s. 28, Tablo 12]: … */`).
+    Yapısal kaynak `read-write`, datasheet tablosu salt-okunur diyorsa salt-okunur kazanır ve `SOURCE_CONFLICT`
+    uyarısı verilir. İki kaynak farklı erişim değeri söylüyorsa
     `SOURCE_CONFLICT` (o register'a hiçbir şey üretilmez). Erişim hiçbir kaynakta yoksa yazma fonksiyonu üretilir
     ama "access stated by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısıyla işaretlenir.
 26. **Ajan onay sorularını yanıtlamaz** (kullanıcı kararı; §10 "Kural"). Betikli girdi yalnızca testlerde.
+27. **Reset farkı = çelişki (karar (a)).** Header'ın reset değeri bu paket için toptan güvenilmez sayılmadı
+    (farklılık oranı %6,2); yalnızca farklı olan register'larda iki değer yan yana gösterilir, hiçbiri seçilmez
+    ve reset sabiti üretilmez. Datasheet değeri `cited` kalır; yapısal değer `exact` kalır ama tek başına sunulmaz.
 
 ## 15. Açık sorular
 

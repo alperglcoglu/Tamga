@@ -44,6 +44,7 @@ from tamga.platform.build import (
     open_provider,
     select_register_parser,
 )
+from tamga.platform.datasheet_registers import read_datasheet_registers, reset_conflict
 from tamga.platform.device_notes import coverage_notes, package_devices
 from tamga.platform.recognize import recognize
 from tamga.platform.registries import Registries, default_registries
@@ -183,7 +184,36 @@ def compute_coverage(
         if provider is not None
         else [],
     }
+    details.update(_datasheet_tables(pkg, build, provider))
     return report, details
+
+
+def _datasheet_tables(pkg: Package, build: RegisterBuild, provider: Fts5SearchProvider | None) -> dict[str, Any]:
+    """Data sheet register tables: how many access columns were read, and reset values that disagree."""
+    if provider is None:
+        return {"datasheet_tables": None, "reset_conflicts": []}
+    facts = read_datasheet_registers(provider.visible_chunks(SearchFilters(package_id=pkg.id)))
+    regs = {
+        r.name: r for d in pkg.manifest.devices for r in build.database.registers(package_id=pkg.id, device_id=d.id)
+    }
+    conflicts = []
+    for name, reg in sorted(regs.items()):
+        c = reset_conflict(reg, facts.get(name))
+        if c is not None:
+            conflicts.append(
+                {"register": name, "values": [f"{v.value} {format_provenance(v.provenance)}" for v in c.values]}
+            )
+    unreadable = sorted(n for n, f in facts.items() if not f.complete)
+    return {
+        "datasheet_tables": {
+            "registers": len(facts),
+            "access_read": len(facts) - len(unreadable),
+            "access_unreadable": unreadable,
+            "read_only": sorted(n for n, f in facts.items() if f.read_only),
+            "structural_registers_without_table": sorted(n for n in regs if n not in facts),
+        },
+        "reset_conflicts": conflicts,
+    }
 
 
 def _check_sources(report: CheckReport, pkg: Package, registries: Registries) -> None:
@@ -315,6 +345,15 @@ def check_package(root: Path, registries: Registries | None = None) -> CheckRepo
             ErrorCode.PACKAGE_INVALID,
             f"{len(details['registers_without_width'])} register(s) without a sourced width (see coverage.json)",
         )
+    tables = details.get("datasheet_tables")
+    if tables and tables["access_unreadable"]:
+        report.warn(
+            ErrorCode.PACKAGE_INVALID,
+            f"access column not read for {len(tables['access_unreadable'])} of {tables['registers']} data sheet "
+            f"register table(s): {', '.join(tables['access_unreadable'])} (see coverage.json)",
+        )
+    for c in details.get("reset_conflicts", []):
+        report.warn(ErrorCode.SOURCE_CONFLICT, f"{c['register']} reset value: {'; '.join(c['values'])}", c["register"])
     other_device = [n for n in details["device_specific"] if not n["applies_to_package"]]
     for n in other_device:
         regs = f" (defines {', '.join(n['defines'])})" if n["defines"] else ""

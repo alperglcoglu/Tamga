@@ -23,8 +23,17 @@ from tamga.core.config import ProjectConfig
 from tamga.core.config_loader import ConfigReport, RunFn, SearchProvidersFn, Severity, ToolCheck, WhichFn, check_config
 from tamga.core.enums import Profile
 from tamga.core.errors import ErrorCode
+from tamga.core.search import SearchFilters
 from tamga.core.tool_names import ToolName
-from tamga.platform.build import Package, PackageError, RegisterBuild, build_register_database, load_package
+from tamga.platform.build import (
+    Package,
+    PackageError,
+    RegisterBuild,
+    build_register_database,
+    load_package,
+    open_provider,
+)
+from tamga.platform.datasheet_registers import DatasheetRegister, read_datasheet_registers
 from tamga.platform.registries import Registries, default_registries
 
 _PACKAGE_TOOLS = (
@@ -93,6 +102,7 @@ class ToolContext:
     registries: Registries = field(default_factory=default_registries)
     which: WhichFn | None = None
     _builds: dict[str, RegisterBuild] = field(default_factory=dict)
+    _sheets: dict[str, dict[str, DatasheetRegister]] = field(default_factory=dict)
 
     @property
     def base(self) -> Path:
@@ -112,6 +122,24 @@ class ToolContext:
         if pkg.id not in self._builds:
             self._builds[pkg.id] = build_register_database(pkg, self.registries)
         return self._builds[pkg.id]
+
+    def datasheet_registers(self, pkg: Package) -> dict[str, DatasheetRegister]:
+        """Register facts cited from the package's data sheet tables (read once per session; {} without index)."""
+        if pkg.id not in self._sheets:
+            facts: dict[str, DatasheetRegister] = {}
+            if any(s.kind.is_pdf for s in pkg.manifest.sources):
+                try:
+                    provider = open_provider(pkg, create=False)
+                except RuntimeError:
+                    provider = None
+                if provider is not None:
+                    try:
+                        if provider.health().available:
+                            facts = read_datasheet_registers(provider.visible_chunks(SearchFilters(package_id=pkg.id)))
+                    finally:
+                        provider.close()
+            self._sheets[pkg.id] = facts
+        return self._sheets[pkg.id]
 
     def find(self, package: str | None, device: str | None) -> list[LoadedDevice]:
         """Loaded packages matching the optional package id and device id."""

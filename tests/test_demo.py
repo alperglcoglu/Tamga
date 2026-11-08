@@ -110,3 +110,24 @@ def test_demo_driver_runs_against_the_simulated_port(demo_run: tuple[Path, dict[
     assert build.returncode == 0, build.stderr
     run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
     assert run.returncode == 0 and "OK" in run.stdout, run.stdout
+
+
+@NEEDS
+def test_real_id_registers_get_no_write_code_and_show_both_resets(demo_run: tuple[Path, dict[str, Any]]) -> None:
+    """ADIID and CHIPID are read-only in the data sheet (s. 28, Tables 12-13); the header states no access."""
+    include, t = demo_run
+    c = (include / "ad5941_regs.h").read_text(encoding="utf-8")
+    for reg, table in (("adiid", "12"), ("chipid", "13")):
+        assert f"ad5941_{reg}_read(" in c
+        assert f"ad5941_{reg}_write(" not in c and f"ad5941_{reg}_set_" not in c
+        name = reg.upper()
+        assert (
+            f"/* {name} is read-only per [AD5940/AD5941 datasheet Rev. G, s. 28, Tablo {table}]: no write function */"
+            in c
+        )
+        assert f"#define AD5941_{name}_RESET" not in c
+    assert "/*   0x0 [ad5940.h:176–177] */" in c and "/*   0x4144 [AD5940/AD5941 datasheet Rev. G, s. 28" in c
+    assert "/*   0x0 [ad5940.h:178–179] */" in c and "/*   0x5502 [AD5940/AD5941 datasheet Rev. G, s. 28" in c
+    warnings = t["register_generate_header"]["warnings"]
+    assert sum(w["code"] == "SOURCE_CONFLICT" and "reset value" in w["message"] for w in warnings) == 2
+    assert not any("access (read-only / read-write)" in w["message"] for w in warnings)

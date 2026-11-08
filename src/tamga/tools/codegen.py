@@ -14,8 +14,10 @@ Rules for both modes:
 
 * a field or register that ANY source states as read-only gets no write helper (sources stating nothing do
   not override it); a register whose access no source states gets marked write functions and a
-  ``FACT_MISSING`` warning. Cited datasheet access is not extracted yet (backlog), so today "any source"
-  means the structural sources of the package;
+  ``FACT_MISSING`` warning. "Any source" includes the data sheet's register detail tables (``cited``,
+  :mod:`tamga.platform.datasheet_registers`); the comment cites the source that states read-only;
+* a register whose reset value differs between the structural source and the data sheet gets no reset
+  constant: both values are shown with their sources in a comment, plus a ``SOURCE_CONFLICT`` warning;
 * a write-1-to-clear field gets a ``w1c_`` helper that writes only its own mask (never read-modify-write,
   which would clear the other pending flags); a read-to-clear field gets an ``rc_`` getter; both are
   marked in comments;
@@ -52,6 +54,7 @@ from tamga.core.registers import (
 )
 from tamga.core.tool_names import ToolName
 from tamga.platform.build import effective_width
+from tamga.platform.datasheet_registers import DatasheetRegister, reset_conflict
 from tamga.tools.context import LoadedDevice, ToolContext
 from tamga.tools.models import (
     GeneratedHeaderItem,
@@ -96,6 +99,7 @@ class _Gen:
     generated: list[str] = field(default_factory=list)
     bases: list[Provenance] = field(default_factory=list)
     ro_origin: dict[tuple[str, str | None], Provenance] = field(default_factory=dict)
+    sheets: dict[str, DatasheetRegister] = field(default_factory=dict)
 
     def ro_comment(self, reg: str, fld: str | None, what: str) -> str:
         prov = self.ro_origin.get((reg, fld))
@@ -132,7 +136,19 @@ def _register_constants(g: _Gen, reg: RegisterDefinition, width: Sourced[int] | 
     g.define(f"{rname}_ADDR", f"0x{reg.address.value:X}UL", reg.provenance, reg.address.kind.value)
     if width is not None:
         g.define(f"{rname}_WIDTH", f"{width.value}U", width.provenance)
-    if reg.reset_value is not None:
+    conflict = reset_conflict(reg, g.sheets.get(reg.name))
+    if conflict is not None:
+        g.lines.append(f"/* reset value of {reg.name}: sources disagree, no {rname}_RESET constant is generated: */")
+        for v in conflict.values:
+            g.lines.append(f"/*   {v.value} {format_provenance(v.provenance).replace('*/', '* /')} */")
+        g.warn(
+            ErrorCode.SOURCE_CONFLICT,
+            f"{reg.name} reset value: "
+            + "; ".join(f"{v.value} {format_provenance(v.provenance)}" for v in conflict.values)
+            + "; no reset constant generated",
+            reg.name,
+        )
+    elif reg.reset_value is not None:
         g.define(f"{rname}_RESET", f"0x{reg.reset_value:X}UL", reg.provenance)
     _field_constants(g, reg, rname)
     return rname
@@ -349,15 +365,33 @@ def _port_header(port_name: str, port: PortApiConfig, regs_name: str) -> str:
 def _strictest_access(reg: RegisterDefinition, definitions: list[RegisterDefinition], g: _Gen) -> RegisterDefinition:
     """``reg`` with the access every source states: read-only when ANY source says read-only.
 
+    Sources are the structural definitions and the data sheet's register detail table (``cited``): a complete
+    table whose rows are all ``R`` makes the register read-only; a row with the field's exact position and
+    width and access ``R`` makes the field read-only.
+
     Two sources stating different access values are a SOURCE_CONFLICT (nothing is generated for that register);
     this covers the case where one source states read-only and another states nothing, so the order in which
     sources were merged never decides whether a write helper exists.
     """
     access = reg.access
     ro = [r for r in definitions if r.access in _RO]
+    sheet = g.sheets.get(reg.name)
+    if sheet is not None and sheet.address != reg.address.value:
+        sheet = None
     if ro:
         access = RegisterAccess.READ_ONLY
         g.ro_origin[(reg.name, None)] = ro[0].provenance
+    elif sheet is not None and sheet.read_only and sheet.table_provenance is not None:
+        access = RegisterAccess.READ_ONLY
+        g.ro_origin[(reg.name, None)] = sheet.table_provenance
+        stated = sorted({r.access.value for r in definitions if r.access is not None})
+        if stated:
+            g.warn(
+                ErrorCode.SOURCE_CONFLICT,
+                f"{reg.name}: access {', '.join(stated)} in the structural source, read-only in "
+                f"{format_provenance(sheet.table_provenance)}; treated as read-only (no write code)",
+                reg.name,
+            )
     elif access is None:
         access = next((r.access for r in definitions if r.access is not None), None)
     fields: list[FieldDefinition] = []
@@ -365,9 +399,13 @@ def _strictest_access(reg: RegisterDefinition, definitions: list[RegisterDefinit
         same = [x for r in definitions for x in r.fields if x.name == f.name]
         update: dict[str, object] = {}
         ro_fields = [(r, x) for r in definitions for x in r.fields if x.name == f.name and x.access in _RO]
+        row = sheet.row_access(f.bit_offset, f.bit_width) if sheet is not None else None
         if ro_fields:
             update["access"] = RegisterAccess.READ_ONLY
             g.ro_origin[(reg.name, f.name)] = ro_fields[0][1].provenance or ro_fields[0][0].provenance
+        elif row is not None and row.access == "R" and sheet is not None and sheet.table_provenance is not None:
+            update["access"] = RegisterAccess.READ_ONLY
+            g.ro_origin[(reg.name, f.name)] = sheet.table_provenance
         elif f.access is None:
             update["access"] = next((x.access for x in same if x.access is not None), None)
         for attr in ("modified_write_values", "read_action"):
@@ -490,6 +528,7 @@ def register_generate_header(ctx: ToolContext, params: RegisterGenerateHeaderInp
         except ValueError as exc:
             return RegisterGenerateHeaderOutput.failure(ToolError.of(ErrorCode.CONFIG_INVALID, str(exc)), profile)
     g = _Gen(macro=codegen.macro_prefix, func=codegen.function_prefix)
+    g.sheets = ctx.datasheet_registers(d.package)
     regs = _select(ctx, d, params, g)
     stem = params.header_name[: -len(".h")]
     port_name = f"{stem}_port.h"
