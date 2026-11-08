@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tamga.constants import DIRECTORY_PLUGIN_ATTRIBUTE
+from tamga.core.enums import SourceKind
 from tamga.core.registry import best_parser, document_parser_registry, register_parser_registry
 
 PLUGIN_SOURCE = f'''
@@ -56,8 +57,14 @@ def test_registries_are_separate_and_type_checked(tmp_path: Path) -> None:
         docs.discover_directory(tmp_path)  # register parsers claim structural kinds only
 
 
-def test_entry_point_discovery_with_no_plugins() -> None:
-    assert register_parser_registry().discover_entry_points() == 0
+def test_entry_point_discovery_finds_exactly_the_builtin_parsers() -> None:
+    reg = register_parser_registry()
+    assert reg.discover_entry_points() == 4
+    assert sorted(reg.ids()) == ["c_header.adi_bitp_bitm", "c_header.cmsis", "register_json", "svd"]
+    assert all(SourceKind(k).is_structural for p in reg.all() for k in p.source_kinds)
+    docs = document_parser_registry()
+    assert docs.discover_entry_points() == 1 and docs.ids() == ["pdf"]
+    assert all(SourceKind(k).is_pdf for p in docs.all() for k in p.source_kinds)
 
 
 def test_object_without_protocol_rejected() -> None:

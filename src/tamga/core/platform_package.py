@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_serializer, field_validator, model_validator
 
 from tamga.core.base import TamgaModel
 from tamga.core.device import BoardDefinition, DeviceDefinition
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
 from tamga.core.identifiers import IdentifierRules
+from tamga.core.provenance import Provenance, ToolRunProvenance, package_relative
 
 SHA256_HEX_LEN = 64
 
@@ -98,7 +99,11 @@ class PackageInfo(TamgaModel):
 
 
 class SourceEntry(TamgaModel):
-    """A file of the package; vendor files may stay out of the repo (path + hash suffices)."""
+    """A file of the package; vendor files may stay out of the repo (path + hash suffices).
+
+    ``path`` is relative to the package root and always written with ``/`` (on every OS); it is
+    never absolute and never leaves the package. The file's identity is ``sha256``.
+    """
 
     path: Path
     sha256: str = Field(min_length=SHA256_HEX_LEN, max_length=SHA256_HEX_LEN)
@@ -115,9 +120,29 @@ class SourceEntry(TamgaModel):
         description=(
             "Revisions of the same doc_id this source replaces. The latest revision of a "
             "document is the one no other source supersedes; it is never guessed from the "
-            "revision string. Resolution is implemented in Phase 2."
+            "revision string."
         ),
     )
+    supersedes_provenance: Provenance | None = Field(
+        default=None,
+        description=(
+            "Who decided ``supersedes``: the user (``user_input``, e.g. confirmed in platform init) or a "
+            "document that states it. Empty when the link was assumed or written by hand."
+        ),
+    )
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _relative_path(cls, v: object) -> Path:
+        if isinstance(v, PurePath):
+            v = v.as_posix()
+        if not isinstance(v, str):
+            raise ValueError("path must be a string")
+        return Path(package_relative(v))
+
+    @field_serializer("path")
+    def _posix(self, v: Path) -> str:
+        return v.as_posix()
 
     @field_validator("sha256")
     @classmethod
@@ -134,6 +159,11 @@ class SourceEntry(TamgaModel):
                 raise ValueError("a source cannot supersede its own revision")
             if len(self.supersedes) != len(set(self.supersedes)):
                 raise ValueError("supersedes lists a revision twice")
+        if self.supersedes_provenance is not None:
+            if not self.supersedes:
+                raise ValueError("supersedes_provenance requires supersedes")
+            if isinstance(self.supersedes_provenance, ToolRunProvenance):
+                raise ValueError("supersedes_provenance must come from the user or a document, not a tool run")
         return self
 
     @model_validator(mode="after")
@@ -152,12 +182,27 @@ class CoverageLevel(StrEnum):
 
 
 class CoverageEntry(TamgaModel):
-    """Coverage of one block (and optionally one register inside it)."""
+    """Coverage of one block (and optionally one register inside it).
+
+    ``block`` is empty only when no source assigns the entry to a block (e.g. a name only a
+    document defines); ``unassigned_reason`` then says why, and must be empty otherwise.
+    """
 
     device_id: str
-    block: str
+    block: str | None = None
+    unassigned_reason: str | None = None
     register_name: str | None = None
     level: CoverageLevel
+
+    @model_validator(mode="after")
+    def _block_or_reason(self) -> CoverageEntry:
+        if self.block is None and not (self.unassigned_reason or "").strip():
+            raise ValueError("an entry without block needs unassigned_reason")
+        if self.block is not None and self.unassigned_reason is not None:
+            raise ValueError("unassigned_reason is only valid when block is empty")
+        if self.block is not None and not self.block:
+            raise ValueError("block must not be an empty string; leave it empty (null) and give unassigned_reason")
+        return self
 
 
 class CoverageReport(TamgaModel):

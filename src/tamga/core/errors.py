@@ -77,6 +77,21 @@ DEFAULT_HINTS: dict[ErrorCode, str] = {
 }
 
 
+class WarningCode(StrEnum):
+    """Codes that only ever appear as envelope warnings, never as errors (the status stays ``ok``)."""
+
+    DEVICE_SPECIFIC = "DEVICE_SPECIFIC"
+    """The cited content is restricted to another device of a multi-device document."""
+
+
+WARNING_HINTS: dict[WarningCode, str] = {
+    WarningCode.DEVICE_SPECIFIC: (
+        "The document covers several devices and restricts this content to another one; do not apply "
+        "it to the package's device without checking the document for that device."
+    ),
+}
+
+
 class ToolError(TamgaModel):
     """A reported failure: code, human message, agent hint and optional details."""
 

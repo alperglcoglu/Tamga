@@ -247,12 +247,6 @@ class CitationConfig(TamgaModel):
     mode: CitationMode = CitationMode.STRICT
 
 
-class SearchProviderKind(StrEnum):
-    """Search providers that may be configured (only FTS5 in the current phases)."""
-
-    FTS5 = "fts5"
-
-
 class RevisionPolicy(StrEnum):
     """Which revisions a search sees when no revision filter is given."""
 
@@ -264,7 +258,28 @@ class RevisionPolicy(StrEnum):
 class SearchConfig(TamgaModel):
     """Document search settings."""
 
-    providers: list[SearchProviderKind] = Field(default_factory=lambda: [SearchProviderKind.FTS5], min_length=1)
+    @field_validator("providers")
+    @classmethod
+    def _ids(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        if not v:
+            raise ValueError("providers must name at least one provider; omit it to use every discovered one")
+        for pid in v:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_.:-]*", pid):
+                raise ValueError(f"invalid search provider id {pid!r}")
+        if len(v) != len(set(v)):
+            raise ValueError("a search provider is listed twice")
+        return v
+
+    providers: list[str] | None = Field(
+        default=None,
+        description=(
+            "Ids of search providers to use (entry point names of the search provider group). "
+            "Empty means every discovered provider. Ids are checked against the registered providers "
+            "when the config is loaded; Core knows no provider by name."
+        ),
+    )
     default_limit: int = Field(default=10, ge=1, le=200)
     revision_policy: RevisionPolicy = RevisionPolicy.LATEST
 

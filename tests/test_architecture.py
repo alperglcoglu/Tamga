@@ -17,6 +17,7 @@ FORBIDDEN_FROM_CORE = (
     "tamga.hooks",
     "tamga.skills",
     "tamga.cli",
+    "tamga.platform",
     "platforms",
 )
 PRODUCT_LITERALS = {"Tamga", "tamga", "tamga.yaml"}
@@ -41,6 +42,19 @@ def test_core_does_not_import_concrete_layers() -> None:
         if any(name == f or name.startswith(f + ".") for f in FORBIDDEN_FROM_CORE)
     ]
     assert offenders == []
+
+
+def test_core_never_names_a_search_engine() -> None:
+    """No line of Core mentions FTS5 (any case), without exception: providers are plug-ins."""
+    offenders = [
+        f"{p.name}:{i}"
+        for p in CORE.rglob("*.py")
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1)
+        if "fts5" in line.lower()
+    ]
+    assert offenders == []
+    for p in CORE.rglob("*.py"):
+        assert "sqlite3" not in _imports(p), p.name
 
 
 def test_core_mentions_no_concrete_device() -> None:

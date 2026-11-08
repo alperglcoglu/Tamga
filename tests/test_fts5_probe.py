@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tamga.core.config_loader import probe_fts5
+from tamga.search.fts5_probe import probe_fts5
 
 _REAL_CONNECT = sqlite3.connect
 

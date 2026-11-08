@@ -68,6 +68,7 @@ class SourceKind(StrEnum):
     PDF_DATASHEET = "pdf_datasheet"
     PDF_ERRATA = "pdf_errata"
     PDF_APP_NOTE = "pdf_app_note"
+    PDF_USER_GUIDE = "pdf_user_guide"
     PDF_OTHER = "pdf_other"
 
     @property
@@ -86,6 +87,7 @@ PDF_KIND_LABELS: dict[SourceKind, str] = {
     SourceKind.PDF_DATASHEET: "datasheet",
     SourceKind.PDF_ERRATA: "errata",
     SourceKind.PDF_APP_NOTE: "app note",
+    SourceKind.PDF_USER_GUIDE: "user guide",
     SourceKind.PDF_OTHER: "",
 }
 """Human-readable labels used in the one-line provenance format."""

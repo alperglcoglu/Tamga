@@ -2,7 +2,7 @@
 
 Layer: core (document side). :class:`DocumentIndex` is the only search interface Core,
 tools and agents see. Nothing provider-specific (tables, tokenizers, query syntax, score
-scales) appears here. Concrete providers (SQLite FTS5 in Phase 2, embeddings later) live in
+scales) appears here. Concrete providers (a full-text engine, embeddings later) live in
 ``tamga.search`` and are discovered through :mod:`tamga.core.registry`.
 """
 
@@ -79,6 +79,9 @@ class ProviderHealth(TamgaModel):
     provider_id: str
     available: bool
     reason: str | None = None
+    warnings: list[str] = Field(
+        default_factory=list, description="Degradations of an available provider (e.g. a disabled search layer)."
+    )
 
 
 class UpsertReport(TamgaModel):
@@ -94,7 +97,7 @@ class SearchProvider(Protocol):
 
     @property
     def provider_id(self) -> str:
-        """Stable provider id, e.g. ``fts5``."""
+        """Stable provider id (also its entry point name)."""
         ...
 
     def capabilities(self) -> frozenset[ProviderCapability]:
@@ -138,6 +141,15 @@ class ProviderAttribution(TamgaModel):
     match_kind: MatchKind | None = None
 
 
+class DeviceApplicability(TamgaModel):
+    """A statement in a multi-device document restricting a chunk's content to one device."""
+
+    device: str = Field(min_length=1)
+    applies_to_package: bool = Field(description="True when ``device`` is one of the searched package's devices.")
+    heuristic: bool = Field(description="True when inferred from the sentence, not an explicit 'only'.")
+    excerpt: str = Field(min_length=1)
+
+
 class SearchResult(ProvenancedItem):
     """A fused, de-duplicated search result."""
 
@@ -155,6 +167,10 @@ class SearchResult(ProvenancedItem):
     )
     source_confidence: Confidence
     ranking_notes: list[RankingNote] = Field(default_factory=list)
+    device_notes: list[DeviceApplicability] = Field(
+        default_factory=list,
+        description="Device restrictions in the chunk; one for another device also adds a DEVICE_SPECIFIC warning.",
+    )
     ranking_confidence: Confidence = Field(
         default=Confidence.EXACT,
         description="'heuristic' when a heuristic (e.g. definition priority) changed the order.",

@@ -12,22 +12,36 @@ dependencies = [
     "pyyaml>=6.0",
     "packaging>=24.0",
     "mcp>=2,<3",
+    # PDF backend: pinned because get_page_label()/get_toc() APIs changed between releases.
+    "pypdfium2==5.14.0",
+    "pypdf>=6.0,<7",
+    "cmsis-svd>=0.6,<0.7",
 ]
 
 [project.optional-dependencies]
-# Planned for later phases; not imported by Phase 1 code.
-registers = ["cmsis-svd>=0.4"]
+# Planned for later phases.
 elf = ["pyelftools>=0.31"]
-pdf = ["pypdfium2>=4.30", "pypdf>=4.0"]
 
 [project.scripts]
 tamga = "tamga.cli:app"
 
-# Parser / provider registries (populated by later phases or third-party plugins).
-# [project.entry-points."tamga.register_parsers"]
-# [project.entry-points."tamga.document_parsers"]
-# [project.entry-points."tamga.search_providers"]
-# [project.entry-points."tamga.pdf_backends"]
+# Parser / backend registries. Third-party plugins add their own entries to these groups.
+[project.entry-points."tamga.register_parsers"]
+"c_header.adi_bitp_bitm" = "tamga.sources.registers.adi_header:AdiBitpBitmHeaderParser"
+"c_header.cmsis" = "tamga.sources.registers.cmsis_header:CmsisHeaderParser"
+svd = "tamga.sources.registers.svd:SvdParser"
+register_json = "tamga.sources.registers.register_json:RegisterJsonParser"
+
+[project.entry-points."tamga.document_parsers"]
+pdf = "tamga.sources.documents.pdf_parser:PdfDocumentParser"
+
+[project.entry-points."tamga.search_providers"]
+# Built without arguments (in-memory) for capability checks; packages open their own index.
+fts5 = "tamga.search.fts5:Fts5SearchProvider"
+
+[project.entry-points."tamga.pdf_backends"]
+pypdfium2 = "tamga.sources.documents.pdfium_backend:PdfiumBackend"
+pypdf = "tamga.sources.documents.pypdf_backend:PypdfBackend"
 
 [dependency-groups]
 dev = [
@@ -57,6 +71,8 @@ ignore = ["D203", "D213", "D401", "RUF001", "RUF002", "RUF003"]
 # Markdown tables inside module docstrings cannot be wrapped.
 "src/tamga/core/identifiers.py" = ["E501"]
 "src/tamga/sources/documents/pdf_backend.py" = ["E501"]
+"src/tamga/sources/registers/cmsis_header.py" = ["E501"]
+"src/tamga/search/fts5.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -74,3 +90,7 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[[tool.mypy.overrides]]
+module = ["cmsis_svd", "cmsis_svd.*", "pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true

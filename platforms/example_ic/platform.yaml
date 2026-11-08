@@ -11,7 +11,9 @@ package:
 
 devices:
   - id: EXAMPLE-IC
-    name: Example SPI peripheral (fake)
+    name:
+      value: Example SPI peripheral (fake)
+      provenance: {origin: user_input, context: platform init, given_at: "2026-11-06T00:00:00Z"}
     kind:
       value: peripheral_ic
       provenance: {origin: user_input, context: platform init, given_at: "2026-11-06T00:00:00Z"}

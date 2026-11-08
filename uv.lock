@@ -1387,9 +1387,12 @@ name = "tamga"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cmsis-svd" },
     { name = "mcp" },
     { name = "packaging" },
     { name = "pydantic" },
+    { name = "pypdf" },
+    { name = "pypdfium2" },
     { name = "pyyaml" },
     { name = "typer" },
 ]
@@ -1397,13 +1400,6 @@ dependencies = [
 [package.optional-dependencies]
 elf = [
     { name = "pyelftools" },
-]
-pdf = [
-    { name = "pypdf" },
-    { name = "pypdfium2" },
-]
-registers = [
-    { name = "cmsis-svd" },
 ]
 
 [package.dev-dependencies]
@@ -1416,17 +1412,17 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cmsis-svd", marker = "extra == 'registers'", specifier = ">=0.4" },
+    { name = "cmsis-svd", specifier = ">=0.6,<0.7" },
     { name = "mcp", specifier = ">=2,<3" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyelftools", marker = "extra == 'elf'", specifier = ">=0.31" },
-    { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=4.0" },
-    { name = "pypdfium2", marker = "extra == 'pdf'", specifier = ">=4.30" },
+    { name = "pypdf", specifier = ">=6.0,<7" },
+    { name = "pypdfium2", specifier = "==5.14.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["registers", "elf", "pdf"]
+provides-extras = ["elf"]
 
 [package.metadata.requires-dev]
 dev = [

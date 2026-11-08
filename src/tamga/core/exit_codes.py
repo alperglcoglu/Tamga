@@ -17,7 +17,7 @@ class ExitCode(IntEnum):
     INVALID_INPUT = 2
     """Invalid config (``check-config``, ``serve``) or invalid input (``platform init``)."""
     EXTERNAL_TOOL_MISSING = 3
-    """A required external tool or runtime capability (compiler, analyzer, FTS5) is missing."""
+    """A required external tool or runtime capability (compiler, analyzer, search engine) is missing."""
     REQUIRED_INFO_UNRECOGNIZED = 4
     """``platform init`` could not recognize mandatory information from the documents."""
     CONFORMANCE_FAILED = 5
