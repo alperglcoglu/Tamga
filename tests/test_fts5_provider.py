@@ -275,3 +275,27 @@ def test_second_provider_plugs_in_without_changing_the_index() -> None:
     assert env.status is ResultStatus.OK
     assert {a.provider_id for item in env.items for a in item.found_by} == {"fts5", "fake-semantic"}
     assert env.items[0].fusion_score is not None  # same tier, two providers → RRF
+
+
+def test_natural_language_words_are_not_promoted_to_identifiers() -> None:
+    """Regression (real data sheet: "Data FIFO Word Format"): a phrase is searched as text.
+
+    ``Data`` matches a field ``FKDATA``-style key ``DATA`` and ``FIFO`` is upper case, but neither is
+    an identifier any chunk defines, so the section BM25 finds must come first, not every chunk
+    naming the field. A defined upper-case name in a phrase still reaches the identifier layers.
+    """
+    p = Fts5SearchProvider(rules=RULES)
+    p.upsert(
+        [
+            chunk("Bits [15:0] DATA conversion data. The FIFO holds samples.", 1, idents=["DATA"], defined=["DATA"]),
+            chunk("Writing DATA to the FIFO is not allowed.", 2, idents=["DATA"]),
+            chunk("Data FIFO Word Format. Each word in the data FIFO is 32 bits.", 3, section="7"),
+            chunk("Name: FKCTRL configuration register", 4, idents=["FKCTRL"], defined=["FKCTRL"]),
+        ]
+    )
+    hits = p.search("Data FIFO Word Format", SearchFilters(), 5)
+    assert hits[0].provenance.pdf_pages is not None and hits[0].provenance.pdf_pages.start == 3
+    assert {h.match_tier for h in hits} == {MatchTier.LEXICAL}
+    assert p.search("data", SearchFilters(), 5)[0].match_tier is MatchTier.NORMALIZED_IDENTIFIER  # single term: kept
+    phrase = p.search("FKCTRL reset value", SearchFilters(), 5)
+    assert phrase[0].match_tier is MatchTier.EXACT_IDENTIFIER and phrase[0].provenance.pdf_pages.start == 4  # type: ignore[union-attr]

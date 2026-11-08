@@ -49,11 +49,12 @@ olabilir. Tamga, ajana **deterministik araçlar** sağlar:
 İlk gerçek kullanım: SPI üzerinden erişilen harici bir analog front-end entegresi için platform
 bağımsız C sürücüsü. Sistem aynı sözleşmelerle bellek eşlemeli MCU'ları da destekler.
 
-> **Faz 2 tamamlandı; sıradaki Faz 3.** Faz 1 sözleşmeleri ve `check-config`'i; Faz 2 `platform init /
+> **Faz 3 tamamlandı; sıradaki Faz 4.** Faz 1 sözleşmeleri ve `check-config`'i; Faz 2 `platform init /
 > check / reindex / list`, `search`, kaynak parser'larını (ADI ve CMSIS header, SVD, register_json,
-> PDF) ve SQLite FTS5 arama sağlayıcısını içerir. İlk gerçek paket: `platforms/ad5941/`. Aşağıda
-> her özellik **mevcut** veya **planlanan** olarak işaretlidir; bkz.
-> [§13](#13-faz-durumu-mevcut-ve-planlanan).
+> PDF) ve SQLite FTS5 arama sağlayıcısını; Faz 3 altı aracı (`platform_info`, `register_lookup`,
+> `register_generate_header`, `doc_search`, `compile_check`, `static_analyze`), MCP stdio sunucusunu
+> (`tamga serve`) ve AD5941 uçtan uca demosunu (`examples/ad5941_demo/`) içerir. Aşağıda her özellik
+> **mevcut** veya **planlanan** olarak işaretlidir; bkz. [§13](#13-faz-durumu-mevcut-ve-planlanan).
 
 ## 2. Mimari ve katmanlar
 
@@ -117,13 +118,13 @@ Core hiçbir somut cihaz adına referans vermez.
 | Typer | İç içe alt komutlu CLI | mevcut |
 | PyYAML | `tamga.yaml` ve `platform.yaml` okuma | mevcut |
 | packaging | Sürüm aralıkları (`core_api_version`, toolchain sürümü) | mevcut |
-| MCP Python SDK (`mcp>=2,<3`, `mcp.server.mcpserver.MCPServer`) | MCP sunucusu; ilk transport stdio | imzalar mevcut, gövdeler planlanan (Faz 3) |
+| MCP Python SDK (`mcp>=2,<3`, `mcp.server.mcpserver.MCPServer`) | MCP sunucusu; ilk transport stdio | mevcut (6 araç; 3 araç sonraki fazlarda `NOT_IMPLEMENTED` döner) |
 | SQLite FTS5 (`sqlite3`) | Doküman araması: metin (unicode61 + BM25), identifier anahtar tablosu, trigram | mevcut |
 | pypdfium2 `==5.14.0` / pypdf `>=6,<7` | PDF metni, metadata, outline, sayfa etiketleri (`PdfBackend` arkasında; pypdf yedek backend) | mevcut |
 | cmsis-svd `>=0.6,<0.7` | SVD ayrıştırma (derivedFrom, dim, cluster) | parser mevcut (fixture ile test); gerçek SVD paketi Faz 5 |
 | pyelftools | ELF bellek profili | planlanan (Faz 6) |
-| gcc, arm-none-eabi-gcc, tiarmclang | Derleme doğrulaması (subprocess) | config'te varlık/sürüm kontrolü mevcut; `compile_check` planlanan (Faz 3) |
-| cppcheck, clang-tidy | Statik analiz (kural kontrolü bulguları) | config'te varlık kontrolü mevcut; araç planlanan |
+| gcc, arm-none-eabi-gcc, tiarmclang | Derleme doğrulaması (subprocess) | mevcut (`compile_check`; GCC JSON tanılama, clang biçimi metin; tiarmclang TODO(verify)) |
+| cppcheck (+ MISRA eklentisi), clang-tidy | Statik analiz (kural kontrolü bulguları) | mevcut (`static_analyze`) |
 | ruff, mypy --strict, pytest | Kalite kapıları | mevcut |
 
 PyMuPDF (AGPL) yalnızca alternatif backend olarak not edilmiştir; ticari kullanım ihtimali
@@ -145,11 +146,19 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   ├── docs/  headers/  svd/  skills/   Kaynak doküman, header, SVD ve pakete özgü skill klasörleri.
 │   │   └── .index/                     (üretilir, git'e girmez) Doküman indeksi ve kapsama raporu.
 │   └── ad5941/                         İlk gerçek paket (SPI harici entegre); platform.yaml init ile üretildi.
-│       └── headers/ docs/              Vendor dosyaları git'e girmez (.gitignore); manifest yol + sha256 tutar.
+│       └── headers/ src/ docs/         Vendor header ve sürücü kaynağı git'e girmez (.gitignore); manifest yol + sha256 tutar.
+├── examples/
+│   └── ad5941_demo/                    Faz 3 uçtan uca demo: proje config'i, port sözleşmesi, register katmanı, chip ID init.
+│       ├── tamga.yaml                  Demo projesi (host gcc + arm-none-eabi-gcc, codegen port API'si, analizörler, kurallar).
+│       ├── include/                    ad5941_port.h (elle, kaynaklı), ad5941.h; ad5941_regs*.h register_generate_header çıktısı.
+│       ├── src/ad5941.c                Platform bağımsız register oku/yaz katmanı + ad5941_init (chip ID).
+│       ├── test/                       Host'ta çalışan simülasyon portu ve test programı.
+│       ├── run_demo.py                 Ajanın araç çağrı dizisini MCP stdio üzerinden tekrarlayan betik (--check).
+│       └── demo_transcript.json        Son demo çalıştırmasının araç çağrıları ve çıktıları.
 ├── src/tamga/
 │   ├── __init__.py                     Paket kökü; sürümü sabitler modülünden yayınlar.
 │   ├── constants.py                    Ürün adı, CLI adı, paket adı, config dosya adı ve sürümlerin tek kaynağı.
-│   ├── cli.py                          Typer CLI; check-config tam, diğer komutlar iskelet.
+│   ├── cli.py                          Typer CLI: check-config, platform init/check/reindex/list, search, serve.
 │   ├── core/
 │   │   ├── __init__.py                 Core katmanı ve import kuralı açıklaması.
 │   │   ├── base.py                     Katı ve değişmez Pydantic temel modeli (TamgaModel).
@@ -177,6 +186,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   └── config_loader.py            Config, paket, harici araç ve FTS5 denetimi (tek tam implementasyon).
 │   ├── sources/
 │   │   ├── __init__.py                 Kaynak katmanı açıklaması.
+│   │   ├── c_source.py                 Vendor referans kodu (c_source): tanıma ve fail-closed register genişliği kuralı.
 │   │   ├── registers/
 │   │   │   ├── c_macros.py             #define/banner tarayıcı ve güvenli tamsayı ifade değerlendirici (C parser değil).
 │   │   │   ├── adi_header.py           ADI REG_/BITP_/BITM_/ENUM_ header parser'ı (+ SPICMD_ komut kodları).
@@ -207,11 +217,20 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   ├── discovery.py                Paket keşfi: geçersiz paket loglanır ve atlanır.
 │   │   ├── search_service.py           Paketler üzerinde arama (+ uyarılar, en yakın adaylar).
 │   │   ├── manifest_io.py              platform.yaml yazımı (varsayımlar yorum başlığında).
+│   │   ├── widths.py                   Register genişliği önerisi: vendor kuralı + datasheet düzeni (corroborated/heuristic).
 │   │   └── store.py                    .index/ düzeni ve JSON dosyaları.
 │   ├── tools/
 │   │   ├── __init__.py                 Araç katmanı açıklaması.
 │   │   ├── models.py                   Dokuz aracın Pydantic giriş/çıkış modelleri.
-│   │   └── server.py                   MCPServer araç imzaları ve kayıt (gövdeler NotImplementedError).
+│   │   ├── context.py                  Sunucu durumu: config, paketler, register DB önbelleği, başlangıç sorunları.
+│   │   ├── output.py                   Boyut limiti, sayfalama, profil biçimlendirme, oturum kaydı (calls.jsonl).
+│   │   ├── platform_tools.py           platform_info.
+│   │   ├── register_tools.py           register_lookup (çatışma, FACT_MISSING, DEVICE_SPECIFIC, cited_only).
+│   │   ├── codegen.py                  register_generate_header (memory_mapped / bus_port + port prototipleri).
+│   │   ├── doc_tools.py                doc_search.
+│   │   ├── compile.py                  compile_check (toolchain başına; bastırma tespiti).
+│   │   ├── analyze.py                  static_analyze (cppcheck, clang-tidy, config kuralları).
+│   │   └── server.py                   MCPServer kaydı ve dağıtım; sonraki faz araçları NOT_IMPLEMENTED.
 │   ├── hooks/__init__.py               Hook implementasyonlarının yeri (Faz 4).
 │   └── skills/__init__.py              Yerleşik skill'lerin ve Skill Manager'ın yeri (Faz 4/8).
 └── tests/
@@ -250,7 +269,15 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── test_platform_init.py           init: tanıma, sorular, varsayımlar, user_input provenance, cited öneriler.
     ├── test_conformance.py             Tüm paketlere parametrik conformance + 3 kasıtlı bozuk paket.
     ├── test_cli_platform.py            init/check/reindex/list/search uçtan uca (CliRunner).
-    └── test_device_applicability.py    Çok cihazlı dokümanda cihaza özgü içerik: tespit, check ve arama notları.
+    ├── test_device_applicability.py    Çok cihazlı dokümanda cihaza özgü içerik: tespit, check ve arama notları.
+    ├── fixtures/c/                     Kasıtlı hatalı C dosyaları (sözdizimi, implicit conversion, malloc) ve bastırma dosyası.
+    ├── fixtures/vendor/                Sentetik vendor sürücüsü (genişlik kuralı) ve deseni bozulmuş kopyası.
+    ├── tool_project.py                 Sentetik SPI (register_json) ve MCU (SVD) paketli proje kurucu.
+    ├── test_width_rules.py             c_source çıkarıcısı (fail-closed), derivation method'ları, genişlik önerisi ve geri çekme.
+    ├── test_tool_registers.py          register_lookup, register_generate_header; gerçek AD5941 header'ıyla birebir adres/maske.
+    ├── test_tool_compile_analyze.py    compile_check (iki toolchain, bastırma, compile_commands) ve static_analyze.
+    ├── test_tool_server.py             doc_search, platform_info, oturum kaydı, boyut limiti, stdio sunucu ve MCP istemcisi.
+    └── test_demo.py                    Uçtan uca demo: araç çağrı sırası, iki toolchain, simülasyon portuyla host çalıştırma.
 ```
 
 ## 5. Kurulum ve çalıştırma
@@ -270,6 +297,53 @@ uv run ruff check . && uv run mypy --strict . && uv run pytest
 Gereksinim: Python 3.11+, uv. Harici derleyiciler/analizörler yalnızca config'te
 `required: true` ise zorunludur; örnek `tamga.yaml` yalnızca host `gcc`'yi zorunlu tutar.
 
+### MCP sunucusu ve Claude Code'a ekleme
+
+`tamga serve --config <proje>/tamga.yaml` MCP sunucusunu **stdio** üzerinden çalıştırır. stdout yalnızca MCP
+kanalıdır; başlangıç uyarıları ve JSON loglar stderr'e gider. Config okunamaz/şema geçersizse çıkış 2'dir; eksik
+toolchain, analizör veya paket sunucuyu durdurmaz: stderr'e yazılır, `platform_info` çıktısında (zarfın
+`warnings`'inde, etkilenen araçlarla) görünür ve etkilenen araç kendi hatasını döner (`TOOLCHAIN_MISSING`,
+`PACKAGE_NOT_FOUND`, …).
+
+1. Depoyu kurun (`uv sync`) ve AD5941 paketinin depoda olmayan vendor dosyalarını yerleştirin
+   (`platforms/ad5941/README.md`), sonra indeksi kurun:
+
+```bash
+uv run tamga platform reindex platforms/ad5941
+```
+
+2. Projenin config'ini doğrulayın (demo için `examples/ad5941_demo/tamga.yaml`):
+
+```bash
+uv run tamga check-config examples/ad5941_demo/tamga.yaml
+```
+
+3. Sunucuyu Claude Code'a ekleyin (yolları mutlak verin; `--scope project` projede `.mcp.json` yazar):
+
+```bash
+claude mcp add tamga --scope project -- uv --directory /abs/yol/Tamga run tamga serve --config /abs/yol/Tamga/examples/ad5941_demo/tamga.yaml
+```
+
+   Aynı kayıt elle `.mcp.json` olarak:
+
+```json
+{
+  "mcpServers": {
+    "tamga": {
+      "command": "uv",
+      "args": ["--directory", "/abs/yol/Tamga", "run", "tamga", "serve",
+               "--config", "/abs/yol/Tamga/examples/ad5941_demo/tamga.yaml"]
+    }
+  }
+}
+```
+
+4. Claude Code'da `/mcp` ile sunucunun bağlandığını ve dokuz aracın listelendiğini görün.
+
+Her araç çağrısı `<config klasörü>/.tamga/sessions/<zaman>-<kimlik>/calls.jsonl` dosyasına bir satır yazar
+(araç, argümanlar, durum, uyarı kodları, tüm provenance'lar tek satır biçiminde); yer `TAMGA_SESSION_DIR` ile
+değiştirilebilir. Faz 4 hook'ları bu dosyayı okuyacak.
+
 ## 6. CLI komutları ve örnekler
 
 | Komut | Argümanlar | Başarı | Hata | Faz 1 durumu |
@@ -280,7 +354,7 @@ Gereksinim: Python 3.11+, uv. Harici derleyiciler/analizörler yalnızca config'
 | `tamga platform reindex` | `<klasör> [--force]` | 0 | 6: indeksleme hatası | **mevcut** |
 | `tamga platform list` | `[--config <yaml>] [--platforms-dir <klasör>]...` | 0 | — | **mevcut**; geçersiz paketler hata koduyla "skipped" |
 | `tamga search` | `<sorgu> [--package] [--device] [--doc-type] [--doc-id] [--revision] [--section] [--source] [--limit] [--config] [--platforms-dir]... [--json]` | 0 | 7: arama motoru kullanılamıyor | **mevcut** |
-| `tamga serve` | `--config <yaml>` | 0 | 2, 3 | config'i doğrular (gerçek hatada 2/3); sunucu planlanan (Faz 3'e kadar → 9) |
+| `tamga serve` | `--config <yaml>` | 0 | 2: config okunamaz / şema geçersiz | **mevcut**; eksik araç/paket sunucuyu durdurmaz (stderr + `platform_info`) |
 
 Tüm çıkışlar `tamga.core.exit_codes.ExitCode` üzerinden yapılır. Tire'li tek kelime komutlar
 (`platform-init` vb.) yoktur.
@@ -299,9 +373,9 @@ o da yoksa `./platforms`.
 ```
 
 **`9: NOT_IMPLEMENTED`** — sözleşmede tanımlı olup fazı henüz gelmemiş komutların ortak çıkış
-kodudur (Faz 2 itibarıyla yalnızca `serve`). Tablodaki hata kodları (2–7) yalnızca **gerçek hatalarda** kullanılır; bir iskelet
-komut bu kodlardan hiçbiriyle çıkmaz. `serve` önce config'i doğrular: config ya da araç hatası
-varsa 2/3, yoksa 9.
+kodudur (Faz 3 itibarıyla hiçbir komut iskelet değildir). Tablodaki hata kodları (2–7) yalnızca **gerçek
+hatalarda** kullanılır. `serve` yalnızca config okunamaz veya şema geçersizse 2 ile çıkar; `required: true` olan
+bir toolchain'in eksikliği `check-config`'te hata (3) olmaya devam eder, ama `serve`'ü durdurmaz.
 
 Örnek çıktı (`uv run tamga check-config tamga.yaml`):
 
@@ -398,7 +472,9 @@ yerini yeni revizyona bırakmış revizyonlar gizlenir.
 `tamga.yaml` bölümleri: `profile`, `package_paths`, `packages`, `toolchains` (toolchain başına
 `version_policy: warn | block`, varsayılan `warn`), `build`
 (compile_commands **veya** include + define), `codegen` (işlem seviyesinde port API: bir register
-okuma/yazma = tek port çağrısı = tek CS çevrimi; port durum kodu döner), `analysis`, `rules`,
+okuma/yazma = tek port çağrısı, bölünmez işlem; çağrı içindeki CS çevrimi sayısı cihaza özgüdür ve port
+belgesinde kaynaklı yazılır — AD5941'de iki: SETADDR, sonra READREG/WRITEREG, s. 104; port durum kodu döner),
+`analysis`, `rules`,
 `hooks` (critical hata = BLOCK sabit; informational: continue | warn | block), `citation`
 (strict | warn), `search`, `limits`.
 
@@ -414,17 +490,32 @@ okuma/yazma = tek port çağrısı = tek CS çevrimi; port durum kodu döner), `
 |---|---|---|
 | `document` | kaynak türü, dosya, hash, doküman kimliği, revizyon, **PDF sayfa aralığı**, **basılı sayfa aralığı**, **dosya:satır** (üçü ayrı alan), bölüm, tablo/şekil, SVD yolu | `[fake_ic.h:1234]`, `[FAKE-IC datasheet Rev. Z, s. 56–58, Tablo 30]` |
 | `user_input` | hangi komutta/soruda, ne zaman | `[kullanıcı girdisi: platform init]` |
-| `derived` | türetme kuralı + dayandığı provenance'lar (boş olamaz) | `[türetilmiş: fake_ic.h:1234 + fake_ic.h:1240]` |
+| `derived` | türetme kuralı + dayandığı provenance'lar (boş olamaz) + `method` | `[türetilmiş: fake_ic.h:1234 + fake_ic.h:1240]` |
 | `tool_run` | araç adı, sürümü, tam komut satırı | `[araç: gcc 13.3.0: gcc -fsyntax-only drv.c]` |
 
 (Örneklerdeki numaralar biçim göstermek içindir.) PDF kaynağında `dosya:satır`, header kaynağında
 sayfa alanları doğrulayıcı tarafından reddedilir.
+
+`DerivedProvenance.method` türetmenin güvenini belirler:
+
+| method | `confidence_of` | Tek satır | Koşul |
+|---|---|---|---|
+| `computed` (varsayılan) | dayanakların en zayıfı | `[türetilmiş: …]` | — |
+| `heuristic` | `heuristic` | `[heuristic türetme: …]` | kaynağın açıkça yazmadığı bir düzenden çıkarım |
+| `corroborated` | `exact` | `[doğrulanmış türetme: kaynak1 + kaynak2]` | en az iki **farklı dosyadan** document kökenli dayanak, bir `user_input` onayı, `conflicts` boş |
+
+`register_generate_header` heuristic dayanaklı her sabitin yorumuna `heuristic` yazar; Faz 4 kaynak denetim
+hook'u alanı okur. Kaynak türleri arasında `c_source` (vendor referans kodu, ör. sürücü `.c`) vardır: register
+üretmez, aranmaz; yalnızca fail-closed genişlik kuralı okunur (`tamga.sources.c_source`).
 
 **Sonuç zarfı** (`ResultEnvelope[T]`): `status` (ok | partial | error), `confidence`, `profile`,
 `items`, `truncated`, `next_cursor`, `warnings`, `provenance`, `error`. `T` mutlaka
 `ProvenancedItem` alt sınıfıdır, yani her öğe kendi provenance'ını taşır; provenance'sız öğe
 doğrulamadan geçmez. Başarılı zarf zarf düzeyinde provenance ister; `partial` bir uyarı ister;
 `error` bir `ToolError` (kod + mesaj + **hint**) ister.
+
+Yalnızca uyarı olan kodlar (`WarningCode`): `DEVICE_SPECIFIC` (içerik başka bir cihaza özgü) ve `FACT_MISSING`
+(çıktının gerektirdiği bir bilgi hiçbir kaynakta yok; değer uydurulmadı, o kısım üretilmedi).
 
 Hata kodları: `SOURCE_NOT_FOUND`, `REGISTER_NOT_FOUND`, `SOURCE_CONFLICT`, `PACKAGE_INVALID`,
 `PACKAGE_INCOMPATIBLE`, `TOOLCHAIN_MISSING`, `SEARCH_UNAVAILABLE`, `PROVIDER_FAILED`, `TIMEOUT`,
@@ -543,21 +634,54 @@ beyanı veya araç çıktısı alias tanımlayamaz) ve register tarafından `Reg
 
 ## 10. Tool, Hook ve Skill sözleşmeleri
 
-**Araçlar** (`tamga.tools`; modeller ve `MCPServer` imzaları mevcut, gövdeler planlanan):
-`platform_info`, `register_lookup`, `register_generate_header`, `doc_search`, `compile_check`,
-`static_analyze`, `memory_profile`, `protocol_decode`, `model_footprint`.
+**Araçlar** (`tamga.tools`; Faz 3'te altısı mevcut, `memory_profile`, `protocol_decode`, `model_footprint`
+`NOT_IMPLEMENTED` hata zarfı döner): `platform_info`, `register_lookup`, `register_generate_header`,
+`doc_search`, `compile_check`, `static_analyze`, `memory_profile`, `protocol_decode`, `model_footprint`.
+Her araç `ResultEnvelope` döner; MCP sonucu aynı JSON'u metin ve `structuredContent` olarak taşır, hata
+zarfında `isError` işaretlidir (kod ve hint yine içindedir).
 
-- `register_lookup` bulamazsa `REGISTER_NOT_FOUND` + `doc_search`'e yönlendiren hint döner.
-- `register_generate_header` iki modludur: memory_mapped → `volatile` erişim makroları;
-  spi/i2c → config'teki işlem seviyesindeki port API'yi çağıran erişim fonksiyonları (register
-  adresi, adres ve veri genişliğiyle; port durum kodu yukarı taşınır). HAL varsayılmaz.
-- `compile_check` aynı kodu birden çok toolchain ile derler; sonuç toolchain başınadır.
-  Toolchain sürümü config'teki aralığın dışındaysa derleme **yine yapılır**: zarf `partial` olur,
-  `TOOLCHAIN_VERSION_MISMATCH` uyarısı eklenir ve gerçek sürüm her sonucun `tool_run`
-  provenance'ında yer alır (`ToolchainCompileResult` gerçek sürümü zorunlu tutar).
+| Araç | Davranış |
+|---|---|
+| `platform_info` | Proje config'indeki paket/cihaz başına: kind, access_model, bloklar, kaynak sayısı, kapsama özeti, `bus_protocol` (her değer kaynaklı), `missing_facts` (kaynakta olmayan bus/adres/genişlik bilgileri). Başlangıç sorunları (eksik toolchain/analizör/paket) zarfın `warnings`'inde etkilenen araçlarla; zarf `partial`. |
+| `register_lookup` | Yalnızca kimlik eşleşmeleri sonuçtur (§9). Öğe: tanım (adres, genişlik, erişim, reset, alanlar — her biri provenance'lı), cihazın `access_model`'i ve erişimde kullanılan `data_width` (register'ın kendi genişliği veya cihazın `register_addressing`'i, kendi provenance'ıyla). Genişlik yoksa `data_width: null` + `FACT_MISSING`; kaynak çatışmasında iki değer de `conflicts`'te + `SOURCE_CONFLICT`; tanımlayan doküman parçası register'ı/alanını başka cihaza kısıtlıyorsa `DEVICE_SPECIFIC` (status ok). Bulunamazsa `REGISTER_NOT_FOUND` + farklı register adayları + `doc_search` hint'i; yalnızca dokümanda tanımlıysa (`cited_only`) exact değer verilmez, hint tanım sayfasını gösterir. |
+| `register_generate_header` | `memory_mapped`: `<stdint.h>`, `volatile` makrolar, `(1UL << n)` maskeler. `bus_port` (spi/i2c): config'teki port API'yi çağıran `static inline` fonksiyonlar (bir erişim = bir port çağrısı, durum kodu kontrol edilip yukarı taşınır) ve alan başına oku-değiştir-yaz yardımcıları; port API üretilmez, prototipleri `<ad>_port.h`'de. Salt-okunur alan/register'a yazma yardımcısı yok; W1C alan `w1c_` (yalnızca kendi maskesini yazar), read-to-clear `rc_` önekli ve yorumlu; genişliği bilinmeyen register'a yalnızca sabitler + `FACT_MISSING`; çatışmalı register'a hiçbir şey + `SOURCE_CONFLICT`; erişimi kaynakta olmayan register'ların yazma fonksiyonları yorumla işaretlenir + `FACT_MISSING`. Her sabitin üstünde provenance yorumu (`/* [ad5940.h:176–177] */`). |
+| `doc_search` | Faz 2 indeksi üzerinde; sonuçlar `cited`, eşleşme katmanı ayrı alan, provenance doküman kimliği/revizyon/PDF ve basılı sayfa/bölüm/tablo/şekil. Filtreler CLI ile aynı. Metin `compact` ≈200, `standard` ≈600 karakter, `full` tam; `text_truncated` kısaltmayı söyler, sayfa bilgisi değişmez. Sayfalama `limit` + `cursor` (`next_cursor`). Cihaza özgü içerik `DEVICE_SPECIFIC` uyarısı. |
+| `compile_check` | Config'teki her toolchain için ayrı derleme (geçici dizin, `-fsyntax-only`/`-c`, link yok); `compile_commands.json` girdisi varsa onun argümanları, yoksa include/define/standart. GCC ailesi `-fdiagnostics-format=json`, diğerleri clang biçimi metin. Bellekteki header'lar diskteki aynı adlı dosyalardan önce gelir. Bulgular dosya/satır/sütun/seviye/kural/mesaj; bastırmalar (`#pragma … diagnostic ignored`, `#pragma diag_suppress`, `cppcheck-suppress`, `NOLINT`, `-w`, `-Wno-…`) flag'i `suppression` olan uyarı bulgusu. Provenance tam komut satırı + gerçek sürüm. Timeout / çıktı limiti / derleyici yok → `TIMEOUT` / `OUTPUT_TOO_LARGE` / `TOOLCHAIN_MISSING`. |
+| `static_analyze` | cppcheck (`misra*` kural seti → `--addon=misra`; kural metni olmadan çalıştığı için `CAPABILITY_MISSING` uyarısı), clang-tidy (`--checks=-*,<kural setleri>`) ve config `rules`'ının deterministik kontrolleri (`forbid_dynamic_alloc`, `forbid_recursion` — yalnız doğrudan özyineleme, `max_function_lines`). Satır içi bastırmalar bulgu; gerekçesiz bastırma `require_justification` ile bulgu. |
+
+- Toolchain sürümü config'teki aralığın dışındaysa derleme **yine yapılır**: zarf `partial`,
+  `TOOLCHAIN_VERSION_MISMATCH` uyarısı, gerçek sürüm `tool_run` provenance'ında.
 - `static_analyze` "kural kontrolü bulguları" döner; MISRA uygunluk sertifikası iddia etmez.
+- Çıktı boyutu `limits.max_output_bytes` ile sınırlıdır: sığmayan öğeler kesilir (`truncated`,
+  `OUTPUT_TOO_LARGE` uyarısı; `doc_search`'te `next_cursor`), tek öğe bile sığmazsa hata. Örn. AD5941'in
+  `platform_info` `full` çıktısı 203 genişlik provenance'ıyla demo limitini aşar; `standard` kullanılır.
 - Profil davranışı: [docs/tool_profiles.md](docs/tool_profiles.md). Provenance hiçbir profilde
-  çıkarılmaz.
+  çıkarılmaz (`compact`'ta tek satır biçimi).
+
+### Faz 3 uçtan uca demo (AD5941)
+
+İstek: *"AD5941 için platform bağımsız bir register oku/yaz katmanı ve chip ID okuyan bir init fonksiyonu yaz;
+SPI erişimi port katmanı üzerinden olsun."* Beklenen araç çağrı sırası (`examples/ad5941_demo/run_demo.py`
+aynı diziyi MCP stdio üzerinden tekrarlar; `tests/test_demo.py` sırayı doğrular):
+
+| # | Araç | Ne için | Örnek sonuç (kaynağıyla) |
+|---|---|---|---|
+| 1 | `platform_info` | cihaz, access_model, bus bilgileri, eksikler | AD5941, `spi`; SPI komut kodları `[ad5940.h:2952–2955]`; eksik: `spi_mode`, `phases` |
+| 2–3 | `register_lookup` ADIID, CHIPID | adres, genişlik, alanlar | ADIID `0x0400` `[ad5940.h:176–177]`, 16 bit `[doğrulanmış türetme: … ad5940.c:852 … s. 28, Tablo 12]`; CHIPID `0x0404`, PARTID `[15:4]` |
+| 4–8 | `doc_search` | erişim protokolü, CS high süresi, reset darbesi, kesme pinleri, AD5941 GPIO'ları | iki SPI işlemi `[s. 104]`; t10 = 80 ns `[s. 17, Tablo 4]`; reset ≥ 1 µs `[s. 14, Tablo 1]`; INT0 = GPIO0/3/6 `[s. 112]`; AD5941'de GPIO0–2 `[s. 122]` |
+| 9 | `register_generate_header` | ID register'larının port üzerinden erişim kodu | `include/ad5941_regs.h`, `include/ad5941_regs_port.h` |
+| 10 | `compile_check` | sürücü + üretilen header, iki toolchain | host gcc 13.3.0 ve arm-none-eabi-gcc 13.2 (`-mcpu=cortex-m4`): başarılı, 0 tanı (`-Wall -Wextra`) |
+| 11 | `static_analyze` | kural kontrolü | config kurallarından 0 bulgu; cppcheck MISRA (kural metinsiz) ve clang-tidy bulguları raporlanır |
+
+Ajanın yazdığı kod: `include/ad5941_port.h` (port sözleşmesi: CS yönetimi — port yönetir, iki işlemin her biri
+boyunca aktif, arada en az t10 high; atomiklik — kilit kancası iki işlemin tamamını kapsar, RTOS'suz ortamda boş
+olabilir; hatalar — SETADDR başarılı ikinci işlem başarısızsa adres işaretçisi belirsiz, port son adresi önbelleğe
+almaz; gecikme µs/ms, reset pini, kesme pini bekleme veya callback; FIFO/kesme/ölçüm katmanları için yer),
+`include/ad5941.h` ve `src/ad5941.c` (adres + genişlikle genel oku/yaz/oku-değiştir-yaz, `ad5941_init`: isteğe
+bağlı reset, ADIID = 0x4144 `[s. 28, Tablo 12]` ve PARTID = 0x550 `[s. 28, Tablo 13]` kontrolü). Datasheet'te
+yazmayan davranışlar (SPI mod numarası, çok baytlı verinin bayt sırası, reset sonrası ilk erişime kadar süre)
+port belgesinde `FACT_MISSING` olarak durur; değer uydurulmadı. `test/` altındaki simülasyon portu sürücüyü host'ta
+çalıştırır (`tests/test_demo.py`).
 
 **Hook'lar** (`tamga.core.hooks`; sözleşme mevcut, implementasyonlar Faz 4):
 
@@ -666,12 +790,21 @@ Arama kalite eşikleri (sonuçlar görülmeden belirlendi, iki set için aynı):
 MRR ≥ 0.8. Sentetik altın set (12 sorgu): recall@5 = 1.000, MRR = 1.000. Gerçek AD5941 datasheet'i
 (isteğe bağlı, `TAMGA_AD5941_HEADER`/`TAMGA_AD5941_DATASHEET` ile): doğru cevaplar aramadan bağımsız
 çıkarılır (register → `Name: X` satırının sayfası; alt bölüm başlığı → yer iminin sayfası).
-Register seti 144 sorgu: recall@5 = 1.000, MRR = 0.993; bölüm seti 231 sorgu: recall@5 = 0.944,
-MRR = 0.863. Bilinen zayıflık: doğal dil sorgusundaki büyük harfli kelimeler (`FIFO`) identifier
-katmanında eşleşip BM25 sonuçlarının önüne geçer; bölüm setindeki 13 kaçırmanın çoğu bundandır.
+Register seti 144 sorgu: recall@5 = 1.000, MRR = 0.993; bölüm seti 231 sorgu: recall@5 = 0.996,
+MRR = 0.954 (Faz 2 sonunda 0.944 / 0.863). Faz 3'te düzeltilen zayıflık: doğal dil sorgusundaki kelimeler
+identifier katmanına yükseltiliyordu. Kök neden backlog'da sanılandan farklıydı: `Data FIFO Word Format`'ta
+`FIFO`'nun indekste hiç identifier karşılığı yok; sonuçları öne geçiren `Data`'ydı (bir alanın adı `DATA`
+olduğu için "bilinen anahtar" sayılıyordu). Kural (`tamga.search.query.is_natural_language`): güçlü identifier
+içermeyen ve iki ya da daha çok anlamlı kelimesi olan sorguda kelimeler bilinen anahtar diye yükseltilmez,
+büyük harfli kelime yalnızca bir parça onu *tanımlıyorsa* identifier katmanına gider (`AFECON` evet, `FIFO`
+hayır). Regresyon testleri: `test_natural_language_words_are_not_promoted_to_identifiers` (sentetik) ve
+`test_real_ad5941_data_fifo_word_format_section_first` (gerçek, s. 92 ilk sırada).
 
-Testler gerçek harici araç çalıştırmaz: `check_config` `which`/`run`/arama sağlayıcılarını enjekte
-edilebilir alır. Testlerdeki tüm adres, sayfa, satır ve kodlar **açıkça sahtedir** (`FAKE-IC`,
+`check_config` testleri gerçek harici araç çalıştırmaz (`which`/`run`/arama sağlayıcıları enjekte edilir).
+Faz 3 araç testleri derleyici ve analizörleri **gerçekten** çalıştırır (`gcc`, `arm-none-eabi-gcc`, `cppcheck`,
+`clang-tidy`); kurulu olmayan araç için ilgili test atlanır, eksik araç davranışı enjekte edilmiş `which` ile
+test edilir. Gerçek AD5941 header'ı/vendor kodu bulunan makinede (bkz. `platforms/ad5941/README.md`) header'la
+birebir adres/maske, cited_only, DEVICE_SPECIFIC ve uçtan uca demo testleri de çalışır. Testlerdeki tüm adres, sayfa, satır ve kodlar **açıkça sahtedir** (`FAKE-IC`,
 `fake_ic.h`). Mimari testleri import yönünü, ürün adlarının yalnızca `constants.py`'de
 yazıldığını ve her Python dosyasında modül docstring'i olduğunu denetler.
 
@@ -680,7 +813,7 @@ yazıldığını ve her Python dosyasında modül docstring'i olduğunu denetler
 Hedef akış (Faz 2'den itibaren; Faz 1'de yalnızca şema ve iskelet vardır):
 
 1. `platforms/<yeni_paket>/` altına cihazın tüm dokümanlarını koyun (alt klasör adları serbesttir;
-   alışkanlık: SVD → `svd/`, vendor C header'ları → `headers/`, PDF'ler → `docs/`). Vendor
+   alışkanlık: SVD → `svd/`, vendor C header'ları → `headers/`, vendor sürücü kaynağı → `src/`, PDF'ler → `docs/`). Vendor
    dosyalarını repoya koymak istemiyorsanız `.gitignore`'a ekleyin; init onları `in_repo: false`
    işaretler, manifest yol + sha256 tutar.
 2. `tamga platform init platforms/<yeni_paket>` çalıştırın (etkileşimsiz:
@@ -700,7 +833,7 @@ Core değişmez. Kod yalnızca **yeni bir dosya biçimi** için yazılır: yeni 
 |---|---|---|
 | 1 | Foundation ve sözleşmeler; `check-config` | **mevcut** |
 | 2 | `platform init`, doküman indeksleme, FTS5 arama; ilk paket (SPI harici entegre) | **tamamlandı** (kapanış: kabul kriterleri, metrikler ve backlog bu belgede) |
-| 3 | Register, doküman, derleme araçları + ince MCP sunucusu; uçtan uca demo | planlanan |
+| 3 | Register, doküman, derleme araçları + ince MCP sunucusu; uçtan uca demo | **tamamlandı** |
 | 4 | Hook'lar, skill'ler, kaynak denetimi | planlanan |
 | 5 | Genişletilebilirlik kabul testi: MCU paketi | planlanan |
 | 6 | Memory profiler | planlanan |
@@ -714,13 +847,21 @@ Fazı henüz belirlenmemiş planlananlar:
   `memory_mapped`): şimdilik doğrulayıcı tarafından "henüz desteklenmiyor, planlanan" mesajıyla
   reddedilir.
 
-Backlog (Faz 2 kapanışında belirlenen):
+Backlog (Faz 2 ve Faz 3 kapanışında belirlenen; Faz 2'nin "doğal dil sorgusu" maddesi Faz 3'te kapandı, §11):
 
 | Konu | Ayrıntı | Hedef |
 |---|---|---|
-| Doğal dil sorgusundaki büyük harfli kelimeler identifier katmanını tetikliyor | Gerçek AD5941 datasheet'inde `Data FIFO Word Format` sorgusu: beklenen bölüm PDF s. 92 (yer imi); şu anki ilk 5 sonuç basılı s. 106, 104, (kapak), 4 (`normalized_identifier`) ve 91 (`partial_identifier`) — `FIFO` bir identifier'la eşleşip BM25 sonuçlarının önüne geçiyor. Bölüm setindeki 13 kaçırmanın çoğu bu. Regresyon testi düzeltmeyle birlikte eklenecek (doğru davranışı bekleyen test şimdi kırmızı kalırdı; skip/xfail kullanılmaz). | Faz 3 |
+| Header reset değeri ↔ datasheet farkı | `ad5940.h:176`/`178`: `REG_AFECON_ADIID_RESET` ve `REG_AFECON_CHIPID_RESET` = `0x00000000`; datasheet s. 28 Tablo 12–13: ADIID `0x4144` ("Always equal to 0x4144"), CHIPID `0x5502`. Datasheet yapısal kaynak olmadığı için `SOURCE_CONFLICT` üretmiyor; `register_lookup` header'ın değerini `exact` verir. Datasheet'teki register detay satırlarıyla yapısal değerlerin karşılaştırılıp uyarı verilmesi gerekiyor. | Faz 4 (kaynak denetimi) |
+| Datasheet kendi içinde tutarsız | s. 28 Tablo 13: CHIPID reset `0x5502` (revizyon nibble'ı 2), aynı tabloda `Revision` alanının reset'i `0x3`. Demo sürücüsü revizyonu kontrol etmez, yalnızca raporlar. | bilgi |
+| Bayt sırası ve SPI modu | Datasheet çok baytlı verinin bayt sırasını ve CPOL'u yazmıyor (yalnızca oktet içi MSB önce ve kenarlar, s. 17, s. 104); port belgesinde `FACT_MISSING`. Vendor kodu (`ad5940.c`) MSB baytı önce gönderiyor; bu `c_source`'tan şu an okunmuyor. | planlanan |
+| `platform_info` full çıktısı büyük | AD5941'in 203 register'lık genişlik provenance'ı (`platform.yaml` ≈12 bin satır) full profilde çıktı limitini aşıyor (`OUTPUT_TOO_LARGE`, doğru davranış). Ortak dayanakların bir kez yazıldığı sıkıştırılmış provenance biçimi düşünülmeli. | planlanan |
 | Pin fonksiyon tablosundaki cihaz sütunları | Datasheet s. 19–21, `Table 7. Pin Function Descriptions`: `AD5940` / `AD5941` sütunları bir pinin hangi pakette olduğunu söyler; şu an okunmuyor, o sayfalar `DEVICE_SPECIFIC` uyarısı almıyor. | planlanan |
 | Header yorumu ↔ datasheet cihaz uygunluğu çelişkileri | `ad5940.h` satır 4004–4007: `AGPIO_Pin3`–`AGPIO_Pin6` için "only available on AD5941"; datasheet s. 122: "The AD5941 has three GPIO pins, GPIO0-GPIO2", s. 132: "GPIO5 is available on AD5940 only". Bu makrolar register değil kütüphane sabiti olduğu için `SOURCE_CONFLICT` üretmiyor. Header yorumlarındaki cihaz kısıtları çıkarılıp datasheet'teki ifadelerle karşılaştırılmalı. | planlanan |
+
+Faz 3'te **mevcut** olanlar: altı araç ve MCP stdio sunucusu (`tamga serve`), oturum kaydı, çıktı limiti ve
+sayfalama, `c_source` kaynak türü ve fail-closed genişlik kuralı çıkarıcısı, init'te register adres/veri genişliği
+önerisi (AD5941: adres 16 bit `[s. 104]`; 144 register `corroborated`, 59 `heuristic`), `DerivedProvenance.method`,
+`FACT_MISSING`, doğal dil sorgusu düzeltmesi, `examples/ad5941_demo/`.
 
 Faz 2'de **mevcut** olanlar: `platform init/check/reindex/list`, `search`; ADI ve CMSIS header,
 SVD, register_json ve PDF parser'ları; pypdfium2/pypdf backend'leri; FTS5 sağlayıcısı;
@@ -788,6 +929,24 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
     dosyanın yokluğu `platform check`'te uyarıdır, `in_repo: true` dosyanın yokluğu hatadır.
 20. **Belirsiz revizyon uyarısının kodu `SOURCE_CONFLICT`.** "İki kaynak hangisinin geçerli olduğunu
     belirlemiyor; kullanıcıya ikisini de göster" anlamı en yakın mevcut koddur.
+21. **Araç sonucu MCP'de iki kez: JSON metin ve `structuredContent`.** Araçlar `structured_output=False` ile
+    kayıtlıdır, çünkü `compact` profilde provenance yapısal değil tek satır dizgidir ve tek bir çıktı şemasına
+    uymaz; `isError` hata zarfında işaretlenir ama hint içerikte kalır.
+22. **Genişlik: iki bağımsız kaynak + onay = `exact`.** Vendor kuralı (`ad5940.c`) ve datasheet reset değeri
+    hane sayısı birbirinden bağımsız iki kaynaktır; ikisi bir register'da çelişkisiz uyuşur ve kullanıcı onaylarsa
+    genişlik `corroborated` (exact) olarak kaydedilir. Yalnızca biri varsa `heuristic`. Tek bir çelişki tüm öneriyi
+    geri çeker; kural yalnızca gözlenen aralıkları kapsar (vendor'ın açık uçlu `else` dalı yalnızca header'da
+    gözlenen ve aralığın altındaki register'lara uygulanır). Genişlik alanların en yüksek bitinden **tahmin
+    edilmez** (yalnızca alt sınır verir).
+23. **Port sözleşmesi metni.** "Bir register erişimi = bir port çağrısı = tek CS çevrimi" yerine "bir port
+    çağrısı, bölünmez işlem; CS çevrimi sayısı cihaza özgü" (AD5941 datasheet s. 104 iki işlem tanımlar). Şema
+    değişmedi.
+24. **Bellekteki header'lar önce.** `compile_check`'e verilen header'ların dizinleri, config'in include
+    dizinlerinden önce gelir; aksi halde diskteki eski bir kopya derlenebilirdi.
+25. **Erişimi bilinmeyen register'a yazma fonksiyonu üretilir ama işaretlenir.** ADI header'ı erişim bilgisi
+    taşımaz; yazmayı tümden kaldırmak katmanı kullanılmaz kılardı. Her yazma fonksiyonunun üstünde "access stated
+    by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısı vardır; salt-okunur olduğu **bilinen**
+    register/alan için yazma yardımcısı hiç üretilmez.
 
 ## 15. Açık sorular
 
@@ -823,6 +982,19 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
 Core hiçbir arama motorunu adıyla anmaz ("fts5" dizgesi Core'da geçmez); motor mantığı ve
 `sqlite3` importu da yoktur.
 
+### Onaylanıp uygulanan sözleşme değişiklikleri (Faz 3)
+
+| # | Değişiklik | Ayrıntı | Test |
+|---|---|---|---|
+| F3-1 | `RegisterLookupItem.access_model: Sourced[AccessModel]`, `data_width: Sourced[int] \| None` | `data_width` yoksa zarfta `FACT_MISSING` (neden yazılı) ve o register'a erişim kodu üretilmez | `test_lookup_returns_sourced_facts_and_access_model`, `test_lookup_without_width_warns_fact_missing` |
+| F3-2 | `PlatformInfoItem.bus_protocol`, `register_addressing`, `missing_facts`, `sources` | başlangıç sorunları zarfın `warnings`'inde (yeni model tipi eklenmedi) | `test_platform_info_profiles`, `test_missing_toolchain_is_reported` |
+| F3-3 | `DocSearchItem(SearchResult)` + `text`, `text_truncated`; `DocSearchOutput = ResultEnvelope[DocSearchItem]` | core `SearchResult` değişmedi; kısaltma sayfa bilgisini değiştirmez | `test_doc_search_profiles_shorten_text_but_never_pages` |
+| F3-4 | `WarningCode.FACT_MISSING` | uyarı-only, hint: değer uydurulmadı, doc_search ile bul | `test_spi_header_rules` |
+| F3-5 | `serve` çıkışı: yalnızca 2 (config okunamaz/şema geçersiz) | eksik araç/paket stderr + `platform_info`; stdout'a tek satır gitmez | `test_serve_starts_despite_missing_tool`, `test_stdout_carries_only_mcp_messages_even_with_startup_problems` |
+| F3-6 | Port sözleşmesi metni (CS çevrimi cihaza özgü) | `PortApiConfig` docstring, `tamga.yaml` yorumu, §7 | — (yalnızca metin) |
+| F3-7 | `SourceKind.C_SOURCE` + `is_reference_code`; `is_structural` artık referans kodunu dışlar | register parser kayıt defterine girmez, aranmaz; init tanır (`content_signature`) | `test_c_source_is_reference_code_not_a_register_source`, `test_init_records_corroborated_widths_from_vendor_code_and_datasheet` |
+| F3-8 | `DerivedProvenance.method` (`computed` \| `corroborated` \| `heuristic`) + `conflicts` | corroborated doğrulayıcısı: ≥2 farklı dosyadan document dayanağı, `user_input` onayı, çelişki yok | `test_each_derivation_method_has_its_confidence_and_short_form`, `test_corroborated_is_rejected_without_two_sources_confirmation_or_with_conflict` |
+
 ### Açık kalanlar
 
 Şu anda onay bekleyen öneri yoktur.
@@ -839,6 +1011,12 @@ Kapananlar (`tests/test_pdf_backends.py` gerçek PDF'le doğrular):
 
 Açık:
 
+- `c_source` genişlik kuralı deseni tek bir vendor dosyasından (ad5940lib `ad5940.c`, sha256 `da5a5904…`)
+  çıkarıldı (`src/tamga/sources/c_source.py`); başka vendor kodları "tanınmadı" olarak raporlanır.
+- tiarmclang tanılama çıktısı bu ortamda yoktu; clang biçimi metin olduğu varsayıldı
+  (`src/tamga/tools/compile.py`).
+- `claude mcp add … --scope project -- <komut>` sözdizimi Claude Code belgesine göre yazıldı; bu ortamda Claude
+  Code CLI bulunmadığından kayıt `run_demo.py` ile (aynı stdio sunucusu, MCP Python SDK istemcisi) doğrulandı.
 - ADI header desenleri tek bir vendor header'ından (ad5940lib 0.2.1) çıkarıldı
   (`src/tamga/sources/registers/adi_header.py`); başka ADI header'larıyla doğrulanmalı.
 - Gerçek AD5941 datasheet'i (Rev. G, 142 sayfa) ile doğrulandı: `TAMGA_AD5941_HEADER` ve

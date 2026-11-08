@@ -1,9 +1,9 @@
 """Command-line interface (Typer) implementing the CLI contract table.
 
 Layer: application entry point (depends on core, tools and the platform workflows).
-``check-config`` (phase 1) and ``platform init/check/reindex/list`` plus ``search`` (phase 2) are
-implemented; ``serve`` validates the config, reports real config/tool errors with their own codes
-and otherwise exits with ``ExitCode.NOT_IMPLEMENTED`` until phase 3. All exits go through the enum.
+``check-config`` (phase 1), ``platform init/check/reindex/list`` plus ``search`` (phase 2) and ``serve``
+(phase 3, MCP stdio server) are implemented. ``_not_implemented`` stays for commands of later phases.
+All exits go through the enum.
 """
 
 from __future__ import annotations
@@ -296,9 +296,29 @@ def search_cmd(
 def serve_cmd(
     config: Annotated[Path, typer.Option("--config", help="Project config.")],
 ) -> None:
-    """Run the MCP server (stdio) for the given project config."""
-    report = check_config(config)
-    if report.exit_code is not ExitCode.OK:
-        _print_report(report)
-        _exit(report.exit_code)
-    _not_implemented("serve", 3)
+    """Run the MCP server (stdio) for the given project config.
+
+    Exits 2 only when the config cannot be read or validated. Missing toolchains, analyzers or packages
+    are reported on stderr (stdout is the MCP channel) and through platform_info; the server starts and
+    the affected tools return their own errors.
+    """
+    from tamga.core.structured_log import configure_json_logging
+    from tamga.tools.context import ConfigUnusableError, load_context
+    from tamga.tools.server import build_server
+
+    try:
+        ctx = load_context(config)
+    except ConfigUnusableError as exc:
+        for issue in exc.report.issues:
+            typer.echo(issue.render(), err=True)
+        typer.echo("config unusable; server not started", err=True)
+        _exit(ExitCode.INVALID_INPUT)
+    configure_json_logging().propagate = False  # one JSON line per event on stderr; stdout stays MCP-only
+    for problem in ctx.problems:
+        typer.echo(f"startup: {problem.render()}", err=True)
+    typer.echo(
+        f"{PRODUCT_NAME} MCP server (stdio): {len(ctx.packages)} package(s), session records in {ctx.session_dir}",
+        err=True,
+    )
+    build_server(ctx).run("stdio")
+    _exit(ExitCode.OK)

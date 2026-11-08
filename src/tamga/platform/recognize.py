@@ -4,7 +4,8 @@ Layer: application. Every file under the package folder (recursively; ``platform
 a root ``README``, ``.index/``, ``skills/`` and hidden files excluded) is scored by every register source parser
 and every document parser of the registries. The highest positive score decides the source kind
 (and, for C headers, the sub-format). A score below :data:`CERTAIN_SCORE` is a guess that init
-asks about (or records as an assumption). Files no parser accepts are reported as unrecognized.
+asks about (or records as an assumption). A file no parser accepts but that is C implementation code
+(function bodies) is vendor reference code (``c_source``). Other files are reported as unrecognized.
 """
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ from tamga.constants import PLATFORM_INDEX_DIRNAME, PLATFORM_MANIFEST_FILENAME
 from tamga.core.enums import SourceKind, SourceSubFormat
 from tamga.core.registry import best_parser
 from tamga.platform.registries import Registries
+from tamga.sources.c_source import recognize_c_source
+
+C_SOURCE_PARSER_ID = "c_source"
 
 CERTAIN_SCORE = 0.8
 _PACKAGE_NOTES = frozenset({Path("README.md"), Path("README.txt"), Path("README")})
@@ -62,7 +66,11 @@ def recognize(root: Path, registries: Registries) -> tuple[list[Recognition], li
         reg = best_parser(registries.register_parsers.all(), path)
         doc = best_parser(registries.document_parsers.all(), path)
         if reg is None and doc is None:
-            unknown.append(rel)
+            code_score = recognize_c_source(path)
+            if code_score > 0:
+                found.append(Recognition(rel, SourceKind.C_SOURCE, None, C_SOURCE_PARSER_ID, code_score))
+            else:
+                unknown.append(rel)
             continue
         if doc is not None and (reg is None or doc[1] >= reg[1]):
             found.append(Recognition(rel, SourceKind.PDF_OTHER, None, doc[0].parser_id, doc[1]))

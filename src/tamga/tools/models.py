@@ -13,13 +13,13 @@ from enum import StrEnum
 from pydantic import Field, model_validator
 
 from tamga.core.base import TamgaModel
-from tamga.core.device import AccessModel, DeviceKind
+from tamga.core.device import AccessModel, BusProtocol, DeviceKind, RegisterAddressing
 from tamga.core.enums import Confidence, MatchKind, MatchTier, Profile, SourceKind
 from tamga.core.envelope import ProvenancedItem, ResultEnvelope
 from tamga.core.errors import ErrorCode, ToolError
 from tamga.core.lookup_policy import NameMatch
-from tamga.core.platform_package import CoverageSummary
-from tamga.core.provenance import ToolRunProvenance
+from tamga.core.platform_package import CoverageSummary, SourceEntry
+from tamga.core.provenance import Sourced, ToolRunProvenance
 from tamga.core.registers import RegisterConflict, RegisterDefinition
 from tamga.core.search import SearchFilters, SearchResult
 from tamga.core.tool_names import ToolName
@@ -52,6 +52,16 @@ class PlatformInfoItem(ProvenancedItem):
     blocks: list[str] = Field(default_factory=list)
     source_count: int = Field(ge=0)
     coverage: CoverageSummary
+    bus_protocol: BusProtocol | None = Field(
+        default=None, description="spi/i2c bus facts, each sourced (standard and full profiles)."
+    )
+    register_addressing: RegisterAddressing | None = Field(default=None, description="Full profile only.")
+    missing_facts: list[str] = Field(
+        default_factory=list,
+        description="Bus/addressing facts no source states (look them up with doc_search; never guess).",
+    )
+    sources: list[SourceEntry] = Field(default_factory=list, description="Full profile only.")
+
 
 
 # --- register_lookup ---------------------------------------------------------------
@@ -75,6 +85,15 @@ class RegisterLookupItem(ProvenancedItem):
     match_warning: str | None = Field(default=None, description="e.g. 'index mapping not verified'.")
     definition: RegisterDefinition
     conflicts: list[RegisterConflict] = Field(default_factory=list)
+    access_model: Sourced[AccessModel] = Field(description="How the device's registers are reached.")
+    data_width: Sourced[int] | None = Field(
+        default=None,
+        description=(
+            "Width used for access: the register's own (definition provenance) or the device's "
+            "register_addressing (its provenance). None means no source states it; the envelope then "
+            "carries a FACT_MISSING warning and no access code is generated for this register."
+        ),
+    )
 
 
 def register_not_found_error(name: str, closest: Sequence[NameMatch] = ()) -> ToolError:
@@ -154,7 +173,13 @@ class DocSearchInput(ToolInput):
     cursor: str | None = None
 
 
-# SearchResult (tamga.core.search) is the doc_search item type.
+class DocSearchItem(SearchResult):
+    """A search result plus the chunk text; shortening the text never changes the page locators."""
+
+    text: str | None = Field(default=None, description="Chunk text (shortened in the compact profile).")
+    text_truncated: bool = Field(
+        default=False, description="True when ``text`` was shortened; ask again with profile=full for all of it."
+    )
 
 # --- compile_check -----------------------------------------------------------------
 
@@ -338,7 +363,7 @@ class ModelFootprintItem(ProvenancedItem):
 PlatformInfoOutput = ResultEnvelope[PlatformInfoItem]
 RegisterLookupOutput = ResultEnvelope[RegisterLookupItem]
 RegisterGenerateHeaderOutput = ResultEnvelope[GeneratedHeaderItem]
-DocSearchOutput = ResultEnvelope[SearchResult]
+DocSearchOutput = ResultEnvelope[DocSearchItem]
 CompileCheckOutput = ResultEnvelope[ToolchainCompileResult]
 StaticAnalyzeOutput = ResultEnvelope[AnalyzerFinding]
 MemoryProfileOutput = ResultEnvelope[MemoryRegionUsage]

@@ -125,8 +125,9 @@ def test_contract_error_codes_are_not_used_for_unimplemented_commands() -> None:
 
     tree = ast.parse(Path(cli_module.__file__).read_text(encoding="utf-8"))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_not_implemented"]
-    assert len(calls) == 1  # only `serve` (phase 3) is still a skeleton
-    assert all(len(c.args) == 2 for c in calls), "_not_implemented must not take an exit code"
+    assert len(calls) == 0  # since phase 3 no command is a skeleton (`serve` runs the MCP server)
+    helper = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_not_implemented")
+    assert [a.arg for a in helper.args.args] == ["command", "phase"], "_not_implemented must not take an exit code"
 
 
 def test_platform_list_without_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,19 +143,36 @@ def test_platform_list_with_config(tmp_path: Path) -> None:
     assert "fake_ic" in result.output
 
 
-def test_serve_validates_config_first(tmp_path: Path) -> None:
+def _record_server_runs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from mcp.server.mcpserver import MCPServer
+
+    runs: list[str] = []
+    monkeypatch.setattr(MCPServer, "run", lambda self, transport="stdio", **kw: runs.append(transport))
+    return runs
+
+
+def test_serve_validates_config_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = _record_server_runs(monkeypatch)
     bad = write_project(tmp_path, project_config(profile="loud"))
     assert runner.invoke(app, ["serve", "--config", str(bad)]).exit_code == ExitCode.INVALID_INPUT
+    assert runs == []
     good = write_project(tmp_path, project_config(toolchains=_host_toolchain()))
     result = runner.invoke(app, ["serve", "--config", str(good)])
-    assert result.exit_code == ExitCode.NOT_IMPLEMENTED
-    assert "not implemented" in result.output
+    assert result.exit_code == ExitCode.OK, result.output
+    assert runs == ["stdio"]
+    assert result.stdout == ""  # stdout is the MCP channel: nothing else is written there
 
 
-def test_serve_missing_tool_exit_3(tmp_path: Path) -> None:
+def test_serve_starts_despite_missing_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = _record_server_runs(monkeypatch)
     tc = [{"id": "t", "kind": "gcc", "role": "target", "path": str(tmp_path / "no-such-cc")}]
     cfg = write_project(tmp_path, project_config(toolchains=tc))
-    assert runner.invoke(app, ["serve", "--config", str(cfg)]).exit_code == ExitCode.EXTERNAL_TOOL_MISSING
+    result = runner.invoke(app, ["serve", "--config", str(cfg)])
+    assert result.exit_code == ExitCode.OK and runs == ["stdio"]
+    assert "TOOLCHAIN_MISSING" in result.stderr and "compile_check" in result.stderr
+    assert result.stdout == ""
+    # a required toolchain that is missing is still an error for check-config
+    assert runner.invoke(app, ["check-config", str(cfg)]).exit_code == ExitCode.EXTERNAL_TOOL_MISSING
 
 
 @pytest.mark.parametrize("dashed", ["platform-init", "platform-check", "platform-reindex", "platform-list"])

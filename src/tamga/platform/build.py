@@ -28,6 +28,7 @@ from tamga.core.errors import ErrorCode, ToolError
 from tamga.core.identifiers import IdentifierAlias
 from tamga.core.parsers import ParseContext, PrefixCandidate, RegisterParseResult, UnrecognizedContent
 from tamga.core.platform_package import PlatformManifest, SourceEntry
+from tamga.core.provenance import Sourced
 from tamga.core.registers import AddressKind, RegisterAddress, RegisterDefinition
 from tamga.core.search import SearchProvider
 from tamga.platform import store
@@ -320,6 +321,24 @@ def index_documents(
     store.write_json(pkg.root, store.PAGES, pages)
     store.write_json(pkg.root, store.ALIASES, [a.model_dump(mode="json") for a in build.aliases()])
     return report
+
+
+def effective_width(pkg: Package, reg: RegisterDefinition) -> Sourced[int] | None:
+    """Width used to access ``reg``: its own, else the device's override, else the device default.
+
+    The register's own width carries the register's provenance; a device-level width carries its own.
+    ``None`` means no source states it (nothing is guessed, e.g. from the highest field bit).
+    """
+    if reg.data_width_bits is not None:
+        return Sourced[int](value=reg.data_width_bits, provenance=reg.provenance)
+    device = pkg.manifest.device(reg.device_id)
+    addressing = device.register_addressing if device is not None else None
+    if addressing is None:
+        return None
+    for o in addressing.data_width_overrides:
+        if o.register_name == reg.name:
+            return o.data_width_bits
+    return addressing.default_data_width_bits
 
 
 def pdf_kinds() -> list[str]:

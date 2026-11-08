@@ -82,12 +82,18 @@ class WarningCode(StrEnum):
 
     DEVICE_SPECIFIC = "DEVICE_SPECIFIC"
     """The cited content is restricted to another device of a multi-device document."""
+    FACT_MISSING = "FACT_MISSING"
+    """A fact needed for this output is stated by no source; it was left out, never guessed."""
 
 
 WARNING_HINTS: dict[WarningCode, str] = {
     WarningCode.DEVICE_SPECIFIC: (
         "The document covers several devices and restricts this content to another one; do not apply "
         "it to the package's device without checking the document for that device."
+    ),
+    WarningCode.FACT_MISSING: (
+        "No source states this fact, so nothing was generated for it. Find it with doc_search, cite the page "
+        "and record it in platform.yaml (or ask the user); never fill in a value from memory."
     ),
 }
 

@@ -31,7 +31,8 @@ codegen:
   function_prefix: exic_
   naming: upper_snake
   port:
-    # One register access = one port call (command, address and data in one CS cycle).
+    # One register access = one port call (an indivisible transaction). The number of CS cycles
+    # inside the call is device-specific and documented, with its source, in the port header.
     read_fn: exic_port_read_reg
     write_fn: exic_port_write_reg
     context_type: "struct exic_port *"

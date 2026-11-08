@@ -10,3 +10,5 @@ platforms/*/.index/
 # Vendor headers whose license forbids redistribution stay out of the repository
 # (platform.yaml keeps path + sha256; see platforms/ad5941/README.md).
 platforms/ad5941/headers/*.h
+platforms/ad5941/src/*.c
+.tamga/

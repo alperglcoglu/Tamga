@@ -1,0 +1,60 @@
+# Project config of the Phase 3 end-to-end demo: a platform-independent AD5941 register layer.
+# Paths are relative to this file.
+profile: standard
+
+package_paths: [../../platforms]
+packages:
+  - id: ad5941
+    device: AD5941
+
+toolchains:
+  - id: host
+    kind: gcc
+    role: host
+    version: ">=9"
+  - id: target
+    kind: arm_none_eabi_gcc
+    role: target
+    arch_flags: ["-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft"]
+    required: false         # a warning when absent; compile_check then reports TOOLCHAIN_MISSING
+
+build:
+  include_dirs: [include]
+  defines: ["AD5941_DEMO=1"]
+  c_standard: c99
+
+codegen:
+  macro_prefix: AD5941_
+  function_prefix: ad5941_
+  naming: upper_snake
+  port:
+    # One register access = one port call (an indivisible transaction); for the AD5941 the call
+    # performs two CS cycles (SETADDR, then READREG/WRITEREG), see include/ad5941_port.h.
+    read_fn: ad5941_port_read_reg
+    write_fn: ad5941_port_write_reg
+    context_type: "struct ad5941_port *"
+    status_type: int32_t
+    status_ok: "0"
+    read_signature: "{status_type} {read_fn}({context_type} ctx, uint32_t addr, uint8_t addr_width_bits, uint32_t *value, uint8_t data_width_bits)"
+    write_signature: "{status_type} {write_fn}({context_type} ctx, uint32_t addr, uint8_t addr_width_bits, uint32_t value, uint8_t data_width_bits)"
+
+analysis:
+  analyzers:
+    - kind: cppcheck
+      rule_sets: ["misra-c2012"]
+      required: false
+    - kind: clang_tidy
+      rule_sets: ["bugprone-*", "cert-*"]
+      required: false
+
+rules:
+  forbid_dynamic_alloc: true
+  forbid_recursion: true
+  max_function_lines: 80
+
+search:
+  default_limit: 5
+
+limits:
+  subprocess_timeout_s: 60
+  max_output_bytes: 200000

@@ -39,6 +39,7 @@ from tamga.platform.build import (
     PackageError,
     RegisterBuild,
     build_register_database,
+    effective_width,
     load_package,
     open_provider,
     select_register_parser,
@@ -146,7 +147,7 @@ def compute_coverage(
         )
         register_blocks.add(key.block or "")
         defs = db.registers(package_id=key.package_id, device_id=key.device_id, block=key.block)
-        if all(d.data_width_bits is None for d in defs if d.name == key.name):
+        if all(effective_width(pkg, d) is None for d in defs if d.name == key.name):
             missing_width.append(f"{key.block}.{key.name}" if key.block else key.name)
     for device in pkg.manifest.devices:
         for block in device.blocks:

@@ -22,7 +22,9 @@ Layer: application. Steps:
 6. ``platform.yaml`` is written, the documents are indexed, and for SPI devices ``spi_mode`` and
    ``max_clock_hz`` are *proposed* from a document search with the cited page. Only a user's
    confirmation writes them (as ``cited`` facts); without confirmation they stay empty and are
-   reported. Nothing is filled from memory.
+   reported. Nothing is filled from memory. The register address width (document search) and
+   per-register data widths (vendor code rule and datasheet layout, :mod:`tamga.platform.widths`)
+   are proposed the same way.
 7. The coverage report and the init report are written to ``.index/``.
 
 The recognition method of every source is recorded in ``platform.yaml`` (``recognition``,
@@ -46,6 +48,7 @@ from tamga.core.device import (
     BusProtocol,
     DeviceDefinition,
     DeviceKind,
+    RegisterAddressing,
     SpiMode,
 )
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
@@ -58,6 +61,7 @@ from tamga.platform import store
 from tamga.platform.build import (
     Package,
     PackageError,
+    RegisterBuild,
     build_register_database,
     index_documents,
     load_package,
@@ -68,6 +72,7 @@ from tamga.platform.manifest_io import write_manifest
 from tamga.platform.prompter import Exchange, Prompter
 from tamga.platform.recognize import Recognition, recognize
 from tamga.platform.registries import Registries, default_registries
+from tamga.platform.widths import datasheet_layout, propose_widths
 from tamga.sources.documents.pdf_identity import PdfIdentity, identify
 
 CERTAIN_PDF_SCORE = 0.9
@@ -179,11 +184,11 @@ class _Ctx:
 def _structural_entry(ctx: _Ctx, rec: Recognition, digest: str) -> SourceEntry | None:
     rel = rec.path.as_posix()
     kind, sub = rec.kind, rec.sub_format
-    method = RecognitionMethod.PARSER_SCORE
+    method = RecognitionMethod.CONTENT_SIGNATURE if kind.is_reference_code else RecognitionMethod.PARSER_SCORE
     score: float | None = round(rec.score, 2)
     label = kind.value + (f"/{sub.value}" if sub else "")
     if not rec.certain:
-        choices = [k.value for k in SourceKind if k.is_structural] + ["skip"]
+        choices = [k.value for k in SourceKind if k.is_structural or k.is_reference_code] + ["skip"]
         answer = ctx.ask(
             f"{rel}: recognized as {label} with low confidence ({score}); source kind?", kind.value, choices
         )
@@ -442,6 +447,66 @@ def _propose_bus(ctx: _Ctx, pkg: Package, device: DeviceDefinition) -> DeviceDef
     return device.model_copy(update={"bus_protocol": bp.model_copy(update=updates)})
 
 
+_ADDRESS_WIDTH = re.compile(r"\b(\d+)-bit\s+(?:register\s+)?address\b", re.I)
+_ADDRESS_QUERY = "send address of register to read or write SPI transaction"
+
+
+def _propose_addressing(ctx: _Ctx, pkg: Package, device: DeviceDefinition, build: RegisterBuild) -> DeviceDefinition:
+    """Propose the register address width (document search) and per-register data widths (module widths).
+
+    Both are written only when the user confirms; otherwise they are reported as proposals.
+    """
+    if device.access_model.value is AccessModel.MEMORY_MAPPED:
+        return device
+    addressing = device.register_addressing or RegisterAddressing()
+    updates: dict[str, Any] = {}
+    provider = open_provider(pkg, create=False)
+    try:
+        if addressing.address_width_bits is None:
+            env = FederatedDocumentIndex([provider]).search(_ADDRESS_QUERY, SearchFilters(package_id=pkg.id), 5)
+            for item in env.items:
+                m = _ADDRESS_WIDTH.search(provider.chunk_text(item.chunk_id) or "")
+                if m is None:
+                    continue
+                text = f"register_addressing.address_width_bits = {m.group(1)} {format_provenance(item.provenance)}"
+                if not ctx.prompter.interactive:
+                    ctx.prompter.ask(f"accept {text}?", None)
+                    ctx.report.proposals.append(f"{text} (not written: needs confirmation, run init interactively)")
+                elif ctx.prompter.ask(f"accept {text}?", "yes", ["yes", "no"]) == "yes":
+                    updates["address_width_bits"] = Sourced[int](value=int(m.group(1)), provenance=item.provenance)
+                break
+        if not addressing.data_width_overrides and addressing.default_data_width_bits is None:
+            registers = list(build.database.registers(package_id=pkg.id, device_id=device.id))
+            c_sources = [
+                (s, pkg.root / s.path)
+                for s in pkg.manifest.sources
+                if s.kind.is_reference_code and (pkg.root / s.path).is_file()
+            ]
+            layout = datasheet_layout(provider.visible_chunks(SearchFilters(package_id=pkg.id)))
+            proposal = propose_widths(registers, c_sources, layout)
+            ctx.report.warnings += [f"register widths: {n}" for n in proposal.notes]
+            if proposal.withdrawn:
+                ctx.report.warnings += [f"register width proposal withdrawn: {c}" for c in proposal.conflicts]
+            elif proposal.overrides:
+                example = proposal.overrides[0]
+                text = (
+                    f"register data widths for {len(proposal.overrides)} register(s) ({proposal.corroborated} "
+                    f"corroborated by vendor code and datasheet, {proposal.heuristic} heuristic), e.g. "
+                    f"{example[0]} = {example[1]} bit {format_provenance(example[2])}"
+                )
+                question = f"accept {text}?"
+                if not ctx.prompter.interactive:
+                    ctx.prompter.ask(question, None)
+                    ctx.report.proposals.append(f"{text} (not written: needs confirmation, run init interactively)")
+                elif ctx.prompter.ask(question, "yes", ["yes", "no"]) == "yes":
+                    updates["data_width_overrides"] = proposal.confirmed(ctx.user(f"{question} -> yes"))
+    finally:
+        provider.close()
+    if not updates:
+        return device
+    return device.model_copy(update={"register_addressing": addressing.model_copy(update=updates)})
+
+
 def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | None = None) -> InitOutcome:
     """Run ``platform init`` (see module docstring)."""
     report = InitReport()
@@ -550,6 +615,7 @@ def run_init(opts: InitOptions, prompter: Prompter, registries: Registries | Non
     for problem in idx.problems:
         report.warnings.append(f"{problem.path}: {problem.message}")
     device = _propose_bus(ctx, pkg, device)
+    device = _propose_addressing(ctx, pkg, device, build)
     provider = open_provider(pkg, create=False)
     try:
         coverage, details = compute_coverage(pkg, build, provider)

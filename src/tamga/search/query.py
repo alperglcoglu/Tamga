@@ -10,6 +10,9 @@ through the identifier tables and words are quoted one by one for the full-text 
 * **weak** identifier: an all-upper-case word (``ADC``) or a word that is a known identifier key in
   the index (``afecon``). Searched in the identifier layers *and* in full text.
 * **word**: everything else, searched in full text only (stop words dropped).
+
+A query without strong identifiers and with two or more non-stop-word terms is *natural language*
+(:func:`is_natural_language`); the provider then treats weak terms as words unless the index defines them.
 """
 
 from __future__ import annotations
@@ -100,6 +103,13 @@ def split_query(query: str, rules: IdentifierRules) -> list[QueryTerm]:
         else:
             out.append(QueryTerm(text, TermKind.WORD))
     return out
+
+
+def is_natural_language(terms: list[QueryTerm]) -> bool:
+    """True for a phrase: no strong identifier and at least two non-stop-word terms."""
+    if any(t.kind is TermKind.STRONG for t in terms):
+        return False
+    return sum(1 for t in terms if t.text.lower() not in STOP_WORDS) >= 2
 
 
 def fts_words(terms: list[QueryTerm]) -> str | None:
