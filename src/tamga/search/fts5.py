@@ -476,9 +476,11 @@ class Fts5SearchProvider:
         terms = split_query(query, self._rules)
         if is_natural_language(terms):
             # In a sentence, a word is a word: no promotion by a known key ("Data" ≠ field DATA), and an
-            # upper-case word is an identifier only when some chunk defines it (AFECON yes, FIFO no).
+            # upper-case word is an identifier only when some chunk defines it (a register name yes, FIFO no).
             terms = [
-                QueryTerm(t.text, TermKind.WORD) if t.kind is TermKind.WEAK and not self._defined_key(con, t.text) else t
+                QueryTerm(t.text, TermKind.WORD)
+                if t.kind is TermKind.WEAK and not self._defined_key(con, t.text)
+                else t
                 for t in terms
             ]
         else:

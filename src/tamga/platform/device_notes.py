@@ -27,7 +27,7 @@ class DeviceNote:
     applies_to_package: bool
 
     def render(self, package_devices: list[str]) -> str:
-        """One-line form, e.g. ``AD5940 only (not this package's device AD5941): …``."""
+        """One-line form, e.g. ``FAKE-1 only (not this package's device FAKE-2): …``."""
         target = (
             "this package's device"
             if self.applies_to_package

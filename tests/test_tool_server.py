@@ -1,7 +1,7 @@
 """doc_search, platform_info, the MCP stdio server, serve, session records, paging and the size limit.
 
-Layer: tests. The fake package (session fixture) gives a datasheet with page labels; the real AD5941 checks run
-when its files are present. The stdio tests start ``serve`` in a subprocess and talk MCP over stdin/stdout.
+Layer: tests. The fake package (session fixture) gives a datasheet with page labels. The stdio
+tests start ``serve`` in a subprocess and talk MCP over stdin/stdout.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
 import yaml
 
 from tamga.constants import CONFIG_FILENAME
@@ -23,7 +22,7 @@ from tamga.tools.context import ToolContext, load_context
 from tamga.tools.server import run_tool
 from tests import tool_project as tp
 from tests.fake_package import DS_ID
-from tests.test_tool_registers import DEMO_CONFIG, HAVE_AD5941, call
+from tests.test_tool_registers import call
 
 
 def fake_ctx(tmp_path: Path, fake_package_root: Path, **overrides: Any) -> ToolContext:
@@ -86,22 +85,6 @@ def test_output_limit_cuts_with_cursor(tmp_path: Path, fake_package_root: Path) 
     assert out["truncated"] is True and out["next_cursor"] is not None
     assert "OUTPUT_TOO_LARGE" in [w["code"] for w in out["warnings"]]
     assert len(json.dumps(out).encode()) <= 4096
-
-
-@pytest.mark.skipif(not HAVE_AD5941, reason="AD5941 files not present")
-def test_ad5941_doc_search_register_and_device_specific() -> None:
-    ctx = load_context(DEMO_CONFIG)
-    chip = call(ctx, ToolName.DOC_SEARCH, query="CHIPID")
-    p = chip["items"][0]["provenance"]
-    assert (p["pdf_pages"], p["printed_pages"], p["table"]) == (
-        {"start": 28, "end": 28},
-        {"start": "28", "end": "28"},
-        "13",
-    )
-    ain6 = call(ctx, ToolName.DOC_SEARCH, query="AIN6")
-    assert ain6["status"] == "ok"
-    flagged = [w for w in ain6["warnings"] if w["code"] == "DEVICE_SPECIFIC"]
-    assert flagged and {w["component"] for w in flagged} <= {i["chunk_id"] for i in ain6["items"]}
 
 
 # --- platform_info ------------------------------------------------------------------------------

@@ -1,7 +1,6 @@
 """Cited register facts from data sheet detail tables: parsing, reset conflicts, read-only in the generator.
 
-Layer: tests. The table texts are synthetic (FAKE names) but follow the layout of real ADI data sheets; the real
-AD5941 counts are checked when its files are present.
+Layer: tests. The table texts are synthetic (FAKE names) but follow the layout of real data sheets.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ from tamga.core.tool_names import ToolName
 from tamga.platform.datasheet_registers import read_datasheet_registers
 from tamga.tools.context import ToolContext
 from tests import tool_project as tp
-from tests.test_tool_registers import HAVE_AD5941, call
+from tests.test_tool_registers import call
 
 
 def _prov(page: int) -> DocumentProvenance:
@@ -159,22 +158,3 @@ def test_cited_read_only_suppresses_write_code(ctx: ToolContext) -> None:
     # register FKIRQ: read-write in register_json, every row R in the data sheet -> read-only wins
     assert "fk_fkirq_read(" in c and "fk_fkirq_write(" not in c and "fk_fkirq_w1c_fkdone(" not in c
     assert any(w["code"] == "SOURCE_CONFLICT" and "FKIRQ: access read-write" in w["message"] for w in out["warnings"])
-
-
-# --- real AD5941 ---------------------------------------------------------------------------------
-@pytest.mark.skipif(not HAVE_AD5941, reason="AD5941 files not present")
-def test_ad5941_access_column_counts_and_id_registers() -> None:
-    from tamga.tools.context import load_context
-    from tests.test_tool_registers import DEMO_CONFIG
-
-    ctx = load_context(DEMO_CONFIG)
-    pkg = ctx.packages[0].package
-    facts = ctx.datasheet_registers(pkg)
-    unreadable = sorted(n for n, f in facts.items() if not f.complete)
-    assert len(facts) == 152 and len(unreadable) == 12
-    assert facts["ADIID"].read_only and facts["CHIPID"].read_only
-    assert facts["ADIID"].table_provenance is not None and facts["ADIID"].table_provenance.table == "12"
-    lookup = call(ctx, ToolName.REGISTER_LOOKUP, name="ADIID")
-    conflict = next(c for c in lookup["items"][0]["conflicts"] if c["attribute"] == "reset_value")
-    assert [v["value"] for v in conflict["values"]] == ["0x0", "0x4144"]
-    assert conflict["values"][1]["provenance"]["printed_pages"]["start"] == "28"

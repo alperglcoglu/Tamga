@@ -1,13 +1,10 @@
 """Register width evidence: vendor code rule (fail-closed), datasheet layout, init proposal, provenance methods.
 
-Layer: tests. Vendor files under ``tests/fixtures/vendor`` are synthetic. The optional test at the end
-checks the real AD5941 files when ``TAMGA_AD5941_SOURCE`` (ad5940.c), ``TAMGA_AD5941_HEADER`` and
-``TAMGA_AD5941_DATASHEET`` point at local copies.
+Layer: tests. Vendor files under ``tests/fixtures/vendor`` are synthetic.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 
@@ -22,7 +19,6 @@ from tamga.core.provenance import (
     DerivedProvenance,
     DocumentProvenance,
     LineRange,
-    PdfPageRange,
     confidence_of,
     format_provenance,
 )
@@ -273,35 +269,3 @@ def test_non_interactive_init_only_proposes_widths(tmp_path: Path) -> None:
     assert any("register data widths" in p and "not written" in p for p in outcome.report.proposals)
     addressing = load_package(root).manifest.devices[0].register_addressing
     assert addressing is None or addressing.data_width_overrides == []
-
-
-# --- real AD5941 (optional) ---------------------------------------------------------------------
-AD5941_SOURCE = os.environ.get("TAMGA_AD5941_SOURCE")
-AD5941_HEADER = os.environ.get("TAMGA_AD5941_HEADER")
-AD5941_DATASHEET = os.environ.get("TAMGA_AD5941_DATASHEET")
-
-
-@pytest.mark.skipif(
-    not (AD5941_SOURCE and AD5941_HEADER and AD5941_DATASHEET),
-    reason="set TAMGA_AD5941_SOURCE, TAMGA_AD5941_HEADER and TAMGA_AD5941_DATASHEET",
-)
-def test_real_ad5941_every_datasheet_register_fits_the_vendor_rule() -> None:
-    from tamga.sources.documents.pdfium_backend import PdfiumBackend
-
-    res = extract_width_rule(Path(str(AD5941_SOURCE)))
-    assert res.rule is not None, res.reason
-    assert (res.rule.low, res.rule.high, res.rule.inside_bits, res.rule.outside_bits) == (0x1000, 0x3014, 32, 16)
-    h = PdfiumBackend().open(Path(str(AD5941_DATASHEET)))
-    try:  # one chunk over the whole document: some detail lines straddle a page break
-        text = "\n".join(h.page_text(i) for i in range(1, h.page_count + 1))
-        pages = PdfPageRange(start=1, end=h.page_count)
-    finally:
-        h.close()
-    prov = DocumentProvenance(source_kind=SourceKind.PDF_DATASHEET, file="docs/ds.pdf", pdf_pages=pages)
-    chunks: list[tuple[str, str, DocumentProvenance, list[str]]] = [("all", text, prov, [])]
-    layout = datasheet_layout(chunks)
-    assert len(layout) == 154  # detail lines; CALDATLOCK and RSTCONKEY are described twice
-    assert len({e.name for e in layout}) == 152
-    for e in layout:
-        expected = 32 if res.rule.low <= e.address <= res.rule.high else 16
-        assert e.bits == expected, e

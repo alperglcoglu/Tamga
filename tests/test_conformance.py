@@ -1,6 +1,6 @@
 """Conformance suite, parametrized over every package, plus three deliberately broken packages.
 
-Packages: the repo's ``platforms/*``, the fake package and (optionally) the real AD5941 package.
+Packages: the repo's ``platforms/*``, the fake package and (optionally) a real package at ``TAMGA_REAL_PACKAGE``.
 Layer: tests. A real vendor package may keep its vendor files out of the repository
 (``in_repo: false``); such files are allowed to be absent, everything else must hold.
 """
@@ -36,17 +36,17 @@ from tests.test_register_parsers import register_json_doc
 
 REPO_PLATFORMS = Path(__file__).resolve().parents[1] / "platforms"
 REPO_PACKAGES = sorted(p.name for p in REPO_PLATFORMS.iterdir() if (p / PLATFORM_MANIFEST_FILENAME).is_file())
-REAL_AD5941 = os.environ.get("TAMGA_AD5941_PACKAGE")
+REAL_PACKAGE = os.environ.get("TAMGA_REAL_PACKAGE")
 runner = CliRunner()
 
 
-@pytest.fixture(params=[f"repo:{n}" for n in REPO_PACKAGES] + ["fake"] + (["real:ad5941"] if REAL_AD5941 else []))
+@pytest.fixture(params=[f"repo:{n}" for n in REPO_PACKAGES] + ["fake"] + (["real:env"] if REAL_PACKAGE else []))
 def package_root(request: pytest.FixtureRequest, fake_package_root: Path) -> Path:
     param = str(request.param)
     if param == "fake":
         return fake_package_root
     if param.startswith("real:"):
-        return Path(str(REAL_AD5941))
+        return Path(str(REAL_PACKAGE))
     return REPO_PLATFORMS / param.split(":", 1)[1]
 
 
