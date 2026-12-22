@@ -172,7 +172,8 @@ def test_spi_header_rules(ctx: ToolContext) -> None:
     assert "/* [fake_spi.json:" in c
     # read-only register and read-only field: no write helper
     assert "fk_fkstat_read(" in c and "fk_fkstat_write(" not in c
-    assert "fk_fkctrl_set_fkrev" not in c and "FKREV is read-only: no write helper" in c
+    assert "fk_fkctrl_set_fkrev" not in c
+    assert re.search(r"/\* FKREV is read-only per \[fake_spi\.json:\d+\]: no write helper \*/", c)
     assert "fk_fkctrl_set_fkmode(" in c and "fk_fkctrl_set_fken(" in c
     # write-1-to-clear: own prefix, writes only its mask (no read first)
     w1c = re.search(r"static inline int32_t fk_fkirq_w1c_fkdone\(struct fk_port \* ctx\)\n\{\n(.*?)\n\}", c, re.S)
@@ -242,3 +243,43 @@ def test_generated_spi_header_compiles_without_warnings_on_both_toolchains(ctx: 
         assert "-Wall" in cmd and "-Wextra" in cmd and item["provenance"]["version"]
     target = next(i for i in out["items"] if i["toolchain_id"] == "target")
     assert "-mcpu=cortex-m4" in target["provenance"]["command_line"]
+
+
+def test_read_only_in_any_source_wins_over_a_silent_one(tmp_path: Path) -> None:
+    """One source states read-only, another states nothing: no write helper, whatever the merge order."""
+    import hashlib
+    import json
+
+    import yaml
+
+    root = tp.write_spi_package(tmp_path / "pkgs" / "fake_spi")
+    silent = [dict(r) for r in tp.SPI_REGISTERS if r["name"] == "FKCTRL"]
+    silent[0] = {**silent[0], "access": None, "fields": [dict(f) for f in silent[0]["fields"]]}
+    for f in silent[0]["fields"]:
+        f.pop("access", None)
+    # the silent source comes FIRST in platform.yaml, the read-only statements second
+    first = root / "regs" / "a_silent.json"
+    first.write_text(json.dumps({"device_id": tp.SPI_DEVICE, "registers": silent}), encoding="utf-8")
+    ro = [dict(r) for r in tp.SPI_REGISTERS if r["name"] == "FKCTRL"]
+    ro[0] = {**ro[0], "access": "read-only"}
+    second = root / "regs" / "fake_spi.json"
+    data = json.loads(second.read_text())
+    data["registers"] = [r for r in data["registers"] if r["name"] != "FKCTRL"] + ro
+    second.write_text(json.dumps(data), encoding="utf-8")
+    manifest = yaml.safe_load((root / "platform.yaml").read_text())
+    manifest["sources"] = [
+        {
+            "path": f"regs/{p.name}",
+            "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            "kind": "register_json",
+            "recognition": "user_declared",
+        }
+        for p in (first, second)
+    ]
+    (root / "platform.yaml").write_text(yaml.safe_dump(manifest))
+    ctx = load_context(tp.project(tmp_path, [{"path": "pkgs/fake_spi", "device": tp.SPI_DEVICE}]))
+    out = _gen(ctx, blocks=[], registers=["FKCTRL"])
+    c = out["items"][0]["content"]
+    assert "fk_fkctrl_read(" in c
+    assert "fk_fkctrl_write(" not in c and "fk_fkctrl_set_fken(" not in c and "fk_fkctrl_set_fkrev(" not in c
+    assert re.search(r"/\* FKCTRL is read-only per \[fake_spi\.json:\d+\]: no write function \*/", c)

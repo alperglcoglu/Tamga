@@ -31,6 +31,7 @@ from tamga.core.device import DataWidthOverride
 from tamga.core.enums import SourceKind
 from tamga.core.platform_package import SourceEntry
 from tamga.core.provenance import (
+    DecisionRefProvenance,
     DerivationMethod,
     DerivedProvenance,
     DocumentProvenance,
@@ -80,6 +81,33 @@ class WidthProposal:
             confirmed = DerivedProvenance.model_validate(confirmed.model_dump())
             width = Sourced[int](value=bits, provenance=confirmed)
             out.append(DataWidthOverride(register_name=name, data_width_bits=width))
+        return out
+
+    def shared(self) -> tuple[list[DocumentProvenance], str | None]:
+        """Bases and rule every override shares (the vendor code lines of the width rule), to record once."""
+        bases: list[DocumentProvenance] = []
+        rule: str | None = None
+        for _, _, prov in self.overrides:
+            for b in prov.based_on:
+                if isinstance(b, DocumentProvenance) and b.source_kind is SourceKind.C_SOURCE and b not in bases:
+                    bases.append(b)
+            for part in prov.rule.split("; "):
+                if part.startswith("vendor code:"):
+                    rule = part
+        return bases, rule
+
+    def confirmed_by(self, decision_id: str) -> list[DataWidthOverride]:
+        """Overrides that refer to one recorded decision instead of repeating its confirmation and shared bases."""
+        shared, shared_rule = self.shared()
+        out: list[DataWidthOverride] = []
+        for name, bits, prov in self.overrides:
+            own = [b for b in prov.based_on if b not in shared]
+            rule = "; ".join(p for p in prov.rule.split("; ") if p != shared_rule)
+            ref = DecisionRefProvenance(decision_id=decision_id)
+            derived = DerivedProvenance.model_validate({"rule": rule, "based_on": [*own, ref], "method": prov.method})
+            out.append(
+                DataWidthOverride(register_name=name, data_width_bits=Sourced[int](value=bits, provenance=derived))
+            )
         return out
 
 
@@ -208,7 +236,7 @@ def propose_widths(
             continue
         both = vendor is not None and sheet is not None and sheet_bits is not None
         method = DerivationMethod.CORROBORATED if both else DerivationMethod.HEURISTIC
-        rule_text = "data width of " + reg.name + ": " + "; ".join(parts)
+        rule_text = "; ".join([f"data width of {reg.name}", *parts])
         proposal.overrides.append((reg.name, width, _unconfirmed(rule_text, based, method)))
         if both:
             proposal.corroborated += 1

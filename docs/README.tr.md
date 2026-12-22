@@ -208,6 +208,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
 │   │   ├── discovery.py                Paket keşfi: geçersiz paket loglanır ve atlanır.
 │   │   ├── search_service.py           Paketler üzerinde arama (+ uyarılar, en yakın adaylar).
 │   │   ├── manifest_io.py              platform.yaml yazımı (varsayımlar yorum başlığında).
+│   │   ├── datasheet_registers.py      Datasheet register tablolarından cited reset ve erişim (tam tablo kuralı).
 │   │   ├── widths.py                   Register genişliği önerisi: vendor kuralı + datasheet düzeni (corroborated/heuristic).
 │   │   └── store.py                    .index/ düzeni ve JSON dosyaları.
 │   ├── tools/
@@ -264,6 +265,7 @@ nedeniyle izin verici lisanslı kütüphaneler önceliklidir (karşılaştırma:
     ├── fixtures/c/                     Kasıtlı hatalı C dosyaları (sözdizimi, implicit conversion, malloc) ve bastırma dosyası.
     ├── fixtures/vendor/                Sentetik vendor sürücüsü (genişlik kuralı) ve deseni bozulmuş kopyası.
     ├── tool_project.py                 Sentetik SPI (register_json) ve MCU (SVD) paketli proje kurucu.
+    ├── test_datasheet_registers.py     Datasheet tablo ayrıştırma, reset çelişkisi, cited salt-okunur.
     ├── test_width_rules.py             c_source çıkarıcısı (fail-closed), derivation method'ları, genişlik önerisi ve geri çekme.
     ├── test_tool_registers.py          register_lookup, register_generate_header.
     ├── test_tool_compile_analyze.py    compile_check (iki toolchain, bastırma, compile_commands) ve static_analyze.
@@ -301,6 +303,9 @@ toolchain, analizör veya paket sunucuyu durdurmaz: stderr'e yazılır, `platfor
 ```bash
 uv run tamga check-config /abs/yol/proje/tamga.yaml
 ```
+
+   **Hangi config?** Depo kökündeki `tamga.yaml` yalnızca boş örnek paketi (`platforms/example_ic`) gösterir.
+   Config verilmeyen komutlar çalışma dizinindeki `tamga.yaml`'ı kullanır.
 
 3. Sunucuyu Claude Code'a ekleyin (yolları mutlak verin; `--scope project` projede `.mcp.json` yazar):
 
@@ -381,10 +386,18 @@ config OK
 3. Aynı dokümanın birden çok revizyonu: revizyon sırasından (`0 < 1 < … < A < B`) en yeni önerilir,
    kullanıcı onaylar; sonuç açık `supersedes` listesidir ve kararın kendisi
    `supersedes_provenance` (`user_input`, soru + yanıt) olarak saklanır. Etkileşimsiz modda karar
-   varsayımdır, provenance'ı yoktur. Sonraki init'ler onaylı kararı tekrar sormaz.
+   varsayımdır, provenance'ı yoktur.
 4. Cihaz kimliği, `kind`, `access_model` (ve isteğe bağlı cihaz adı, `Sourced[str]`) dokümandan
    çıkarılmaz: seçenekten veya sorudan gelir, `user_input` provenance'ıyla (`user_asserted`) kaydedilir. Yoksa (`--non-interactive`) çıkış 4,
-   hiçbir dosya yazılmaz. Var olan `platform.yaml`'daki değerler korunur.
+   hiçbir dosya yazılmaz.
+   **Var olan `platform.yaml`'daki onaylar sessizce yeniden kullanılmaz:** init önce hepsini (cihaz bilgileri,
+   revizyon kararları, kullanıcının bildirdiği kaynak türleri, `decisions` kayıtları, önekler, onaylı bus/adres
+   bilgileri; kayıtlıysa tarihleriyle) listeler ve "bu onayları koruyayım mı?" diye sorar. "no" → sıfırdan
+   init (yalnızca dış kaynakların yol + sha256 kayıtları kalır). `--non-interactive`'de soru sorulamaz: onaylar
+   korunur, liste uyarı ve varsayım olarak raporlanır.
+   **Eksik kaynak:** önceki `platform.yaml`'daki bir kaynak artık diskte yoksa veya içeriği değiştiyse (sha256),
+   ona dayanan hiçbir bilgi taşınmaz (bloklar, komut kodları, önekler, genişlikler, onay kayıtları); kaydı
+   (yol + sha256) kalır, düşürülenler sayıyla raporlanır.
 5. Header'dan gelen bloklar ve SPI komut kodları (`SPICMD_*`) cihaza `exact` olarak girer. Header'ın
    ad önekleri (`REG_<BLOK>_`, `RegisterParseResult.prefix_candidates`) yalnızca **önerilir** (kaynak
    satırlarıyla); kullanıcı onaylarsa `vendor_prefixes`'e yazılır. Onaysız önek normalizasyona girmez;
@@ -393,6 +406,15 @@ config OK
    **önerilir** (sayfa atfıyla, `cited`); yalnızca kullanıcı onaylarsa yazılır. Etkileşimsiz modda
    öneri raporlanır, alan boş kalır. Hiçbir değer ezberden doldurulmaz.
 7. `.index/coverage.json` ve `.index/init_report.json` yazılır.
+
+**Onay kayıtları (`decisions`).** Kullanıcının her onayı (önekler, bus/adres bilgisi, register genişlikleri)
+`platform.yaml`'da **bir kez** `DecisionRecord` olarak durur: `id`, soru, yanıt, tarih (`given_at`), neye uygulandığı
+(`applies_to`), ortak kural ve ortak dayanaklar (`shared_bases`). Onayladığı her
+bilgi kendi dayanaklarına ek olarak `{origin: decision, decision_id: …}` referansı taşır. `PlatformManifest.resolve`
+referansı çözerek tam provenance'ı (kullanıcı onayı + ortak dayanaklar) üretir; araçlar her zaman çözülmüş halini
+gösterir. Doğrulayıcı bilinmeyen referansı ve çözüldüğünde iki farklı dosya + onay şartını sağlamayan
+`corroborated` türetmeyi reddeder. Yükleme anında, dayandığı bir dosya eksik veya değişmiş olan genişlik
+kullanılmaz (`tamga.platform.build.width_status`).
 
 `check-config` sırası: YAML → `ProjectConfig` doğrulaması → yolların varlığı → paketlerin
 yüklenmesi, cihaz/board seçimi ve `core_api_version` uyumu → toolchain ve etkin analizörlerin
@@ -625,8 +647,8 @@ zarfında `isError` işaretlidir (kod ve hint yine içindedir).
 | Araç | Davranış |
 |---|---|
 | `platform_info` | Proje config'indeki paket/cihaz başına: kind, access_model, bloklar, kaynak sayısı, kapsama özeti, `bus_protocol` (her değer kaynaklı), `missing_facts` (kaynakta olmayan bus/adres/genişlik bilgileri). Başlangıç sorunları (eksik toolchain/analizör/paket) zarfın `warnings`'inde etkilenen araçlarla; zarf `partial`. |
-| `register_lookup` | Yalnızca kimlik eşleşmeleri sonuçtur (§9). Öğe: tanım (adres, genişlik, erişim, reset, alanlar — her biri provenance'lı), cihazın `access_model`'i ve erişimde kullanılan `data_width` (register'ın kendi genişliği veya cihazın `register_addressing`'i, kendi provenance'ıyla). Genişlik yoksa `data_width: null` + `FACT_MISSING`; kaynak çatışmasında iki değer de `conflicts`'te + `SOURCE_CONFLICT`; tanımlayan doküman parçası register'ı/alanını başka cihaza kısıtlıyorsa `DEVICE_SPECIFIC` (status ok). Bulunamazsa `REGISTER_NOT_FOUND` + farklı register adayları + `doc_search` hint'i; yalnızca dokümanda tanımlıysa (`cited_only`) exact değer verilmez, hint tanım sayfasını gösterir. |
-| `register_generate_header` | `memory_mapped`: `<stdint.h>`, `volatile` makrolar, `(1UL << n)` maskeler. `bus_port` (spi/i2c): config'teki port API'yi çağıran `static inline` fonksiyonlar (bir erişim = bir port çağrısı, durum kodu kontrol edilip yukarı taşınır) ve alan başına oku-değiştir-yaz yardımcıları; port API üretilmez, prototipleri `<ad>_port.h`'de. Salt-okunur alan/register'a yazma yardımcısı yok; W1C alan `w1c_` (yalnızca kendi maskesini yazar), read-to-clear `rc_` önekli ve yorumlu; genişliği bilinmeyen register'a yalnızca sabitler + `FACT_MISSING`; çatışmalı register'a hiçbir şey + `SOURCE_CONFLICT`; erişimi kaynakta olmayan register'ların yazma fonksiyonları yorumla işaretlenir + `FACT_MISSING`. Her sabitin üstünde provenance yorumu (`/* [fake_ic.h:176–177] */`). |
+| `register_lookup` | Yalnızca kimlik eşleşmeleri sonuçtur (§9). Öğe: tanım (adres, genişlik, erişim, reset, alanlar — her biri provenance'lı), cihazın `access_model`'i ve erişimde kullanılan `data_width` (register'ın kendi genişliği veya cihazın `register_addressing`'i, kendi provenance'ıyla). Genişlik yoksa `data_width: null` + `FACT_MISSING`; kaynak çatışmasında (datasheet detay satırındaki reset değeriyle fark dahil) iki değer de `conflicts`'te + `SOURCE_CONFLICT`; tanımlayan doküman parçası register'ı/alanını başka cihaza kısıtlıyorsa `DEVICE_SPECIFIC` (status ok). Bulunamazsa `REGISTER_NOT_FOUND` + farklı register adayları + `doc_search` hint'i; yalnızca dokümanda tanımlıysa (`cited_only`) exact değer verilmez, hint tanım sayfasını gösterir. |
+| `register_generate_header` | `memory_mapped`: `<stdint.h>`, `volatile` makrolar, `(1UL << n)` maskeler. `bus_port` (spi/i2c): config'teki port API'yi çağıran `static inline` fonksiyonlar (bir erişim = bir port çağrısı, durum kodu kontrol edilip yukarı taşınır) ve alan başına oku-değiştir-yaz yardımcıları; port API üretilmez, prototipleri `<ad>_port.h`'de. Herhangi bir kaynağın (datasheet tablosu dahil, `cited`) salt-okunur dediği alan/register'a yazma yardımcısı yok; reset değeri kaynaklar arasında farklıysa reset sabiti yok, iki değer kaynaklarıyla yorumda; W1C alan `w1c_` (yalnızca kendi maskesini yazar), read-to-clear `rc_` önekli ve yorumlu; genişliği bilinmeyen register'a yalnızca sabitler + `FACT_MISSING`; çatışmalı register'a hiçbir şey + `SOURCE_CONFLICT`; erişimi kaynakta olmayan register'ların yazma fonksiyonları yorumla işaretlenir + `FACT_MISSING`. Her sabitin üstünde provenance yorumu (`/* [fake_ic.h:176–177] */`). |
 | `doc_search` | Faz 2 indeksi üzerinde; sonuçlar `cited`, eşleşme katmanı ayrı alan, provenance doküman kimliği/revizyon/PDF ve basılı sayfa/bölüm/tablo/şekil. Filtreler CLI ile aynı. Metin `compact` ≈200, `standard` ≈600 karakter, `full` tam; `text_truncated` kısaltmayı söyler, sayfa bilgisi değişmez. Sayfalama `limit` + `cursor` (`next_cursor`). Cihaza özgü içerik `DEVICE_SPECIFIC` uyarısı. |
 | `compile_check` | Config'teki her toolchain için ayrı derleme (geçici dizin, `-fsyntax-only`/`-c`, link yok); `compile_commands.json` girdisi varsa onun argümanları, yoksa include/define/standart. GCC ailesi `-fdiagnostics-format=json`, diğerleri clang biçimi metin. Bellekteki header'lar diskteki aynı adlı dosyalardan önce gelir. Bulgular dosya/satır/sütun/seviye/kural/mesaj; bastırmalar (`#pragma … diagnostic ignored`, `#pragma diag_suppress`, `cppcheck-suppress`, `NOLINT`, `-w`, `-Wno-…`) flag'i `suppression` olan uyarı bulgusu. Provenance tam komut satırı + gerçek sürüm. Timeout / çıktı limiti / derleyici yok → `TIMEOUT` / `OUTPUT_TOO_LARGE` / `TOOLCHAIN_MISSING`. |
 | `static_analyze` | cppcheck (`misra*` kural seti → `--addon=misra`; kural metni olmadan çalıştığı için `CAPABILITY_MISSING` uyarısı), clang-tidy (`--checks=-*,<kural setleri>`) ve config `rules`'ının deterministik kontrolleri (`forbid_dynamic_alloc`, `forbid_recursion` — yalnız doğrudan özyineleme, `max_function_lines`). Satır içi bastırmalar bulgu; gerekçesiz bastırma `require_justification` ile bulgu. |
@@ -639,6 +661,15 @@ zarfında `isError` işaretlidir (kod ve hint yine içindedir).
   `standard` profili kullanılır.
 - Profil davranışı: [docs/tool_profiles.md](tool_profiles.md). Provenance hiçbir profilde
   çıkarılmaz (`compact`'ta tek satır biçimi).
+
+### Kural: onay soruları yalnızca insan tarafından yanıtlanır
+
+Ajan (Claude, Tamga'yı kullanan herhangi bir ajan veya bu depoda çalışan bir geliştirme ajanı) `platform init`'in
+veya başka herhangi bir onay sorusunu **kullanıcı adına asla yanıtlamaz**. `user_input` provenance'ı bir insanın
+kararı demektir; `corroborated → exact` kuralı bu onaya dayanır. Betikli girdi (`ScriptedPrompter`,
+`--non-interactive` varsayımları) yalnızca testlerde ve geçici kopyalarda kullanılabilir; gerçek paketlerde
+(`platforms/` altındaki, repoya giren `platform.yaml`'lar) kullanılamaz. Etkileşimsiz modda öneriler yazılmaz,
+yalnızca raporlanır.
 
 **Hook'lar** (`tamga.core.hooks`; sözleşme mevcut, implementasyonlar Faz 4):
 
@@ -801,7 +832,17 @@ Backlog (Faz 2 ve Faz 3 kapanışında belirlenen; Faz 2'nin "doğal dil sorgusu
 
 | Konu | Ayrıntı | Hedef |
 |---|---|---|
+| Datasheet tablosu okunamayan register'lar | Satırı eksik veya erişim değeri bozuk tablolarda erişim sütunu okunmaz. Fail-closed: bu register'lar için datasheet'ten erişim çıkarılmaz. | bilgi / planlanan |
 | Pin fonksiyon tablosundaki cihaz sütunları | Çok cihazlı datasheet'lerde bir pinin hangi pakette olduğunu söyleyen sütunlar şu an okunmuyor; o sayfalar `DEVICE_SPECIFIC` uyarısı almıyor. | planlanan |
+
+Faz 3 kapanışında eklenenler (kullanıcı kararları): **datasheet register tabloları** (`tamga.platform.datasheet_registers`):
+detay satırındaki reset değeri ve `Bit Descriptions` tablosundaki satır başına erişim (`R`, `R/W`, `W`, `R/W1C`)
+`cited` olarak okunur. Tablo yalnızca satırlar en üst bitten bit 0'a boşluksuz/örtüşmesiz iniyorsa **tam** sayılır;
+register'ın tamamı yalnızca tam tablo ve tüm satırlar `R` ise salt-okunurdur; alan erişimi satıra bit konumu ve
+genişliğiyle eşlenir (adla değil). **Reset farkları** (karar (a)): yapısal kaynak ile datasheet satırı farklıysa
+`register_lookup` iki değeri provenance'larıyla `conflicts`'te ve `SOURCE_CONFLICT` uyarısıyla döner;
+`register_generate_header` o register için reset sabiti üretmez, iki değeri kaynaklarıyla yorumda gösterir;
+`platform check` uyarı verir ve `coverage.json`'a (`datasheet_tables`, `reset_conflicts`) yazar.
 
 Faz 3'te **mevcut** olanlar: altı araç ve MCP stdio sunucusu (`tamga serve`), oturum kaydı, çıktı limiti ve
 sayfalama, `c_source` kaynak türü ve fail-closed genişlik kuralı çıkarıcısı, init'te register adres/veri genişliği
@@ -881,10 +922,23 @@ JSON log; `MCPServer` araç kaydı (gövdesiz); `supersedes` ve skill `metadata`
     değişmedi.
 24. **Bellekteki header'lar önce.** `compile_check`'e verilen header'ların dizinleri, config'in include
     dizinlerinden önce gelir; aksi halde diskteki eski bir kopya derlenebilirdi.
-25. **Erişimi bilinmeyen register'a yazma fonksiyonu üretilir ama işaretlenir.** ADI header'ı erişim bilgisi
-    taşımaz; yazmayı tümden kaldırmak katmanı kullanılmaz kılardı. Her yazma fonksiyonunun üstünde "access stated
-    by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısı vardır; salt-okunur olduğu **bilinen**
-    register/alan için yazma yardımcısı hiç üretilmez.
+25. **Salt-okunur: herhangi bir kaynak yeter.** Bir register'ı veya alanı herhangi bir kaynak salt-okunur diyorsa
+    (kullanıcı kararı; cited datasheet tablosu dahil) yazma yardımcısı üretilmez; yorum salt-okunurluğu söyleyen
+    kaynağı atfeder (`/* FKMODE is read-only per [FAKE-SPI-DS datasheet Rev. A, s. 2, Tablo 22]: … */`).
+    Yapısal kaynak `read-write`, datasheet tablosu salt-okunur diyorsa salt-okunur kazanır ve `SOURCE_CONFLICT`
+    uyarısı verilir. İki kaynak farklı erişim değeri söylüyorsa
+    `SOURCE_CONFLICT` (o register'a hiçbir şey üretilmez). Erişim hiçbir kaynakta yoksa yazma fonksiyonu üretilir
+    ama "access stated by no structural source" yorumu ve zarfta `FACT_MISSING` uyarısıyla işaretlenir.
+26. **Ajan onay sorularını yanıtlamaz** (kullanıcı kararı; §10 "Kural"). Betikli girdi yalnızca testlerde.
+28. **Eksik kaynağa dayanan bilgi taşınmaz** (kullanıcı kararı). Init, önceki `platform.yaml`'dan yalnızca
+    dayandığı dosyalar hâlâ mevcut ve aynı olan bilgileri taşır; araçlar da yükleme anında aynı kontrolü yapar,
+    böylece elle düzenlenmiş bir `platform.yaml` eksik bir kaynağın bilgisini geri getiremez.
+29. **Önceki onaylar sorulmadan yeniden kullanılmaz** (kullanıcı kararı). `--non-interactive`'de sorulamadığı için
+    korunur ve uyarıyla listelenir (ajanın kararı; onaylanmadı, bkz. faz raporu).
+30. **Onay tek kayıt** (kullanıcı kararı): `decisions` + referans; `platform.yaml` dosyasını belirgin biçimde
+    kısaltır. Küçük aralık eşlemeleri tek satır yazılır.
+27. **Reset farkı = çelişki (karar (a)).** Header'ın reset değeri bu paket için toptan güvenilmez sayılmadı; yalnızca farklı olan register'larda iki değer yan yana gösterilir, hiçbiri seçilmez
+    ve reset sabiti üretilmez. Datasheet değeri `cited` kalır; yapısal değer `exact` kalır ama tek başına sunulmaz.
 
 ## 15. Açık sorular
 
@@ -931,6 +985,7 @@ Core hiçbir arama motorunu adıyla anmaz ("fts5" dizgesi Core'da geçmez); moto
 | F3-5 | `serve` çıkışı: yalnızca 2 (config okunamaz/şema geçersiz) | eksik araç/paket stderr + `platform_info`; stdout'a tek satır gitmez | `test_serve_starts_despite_missing_tool`, `test_stdout_carries_only_mcp_messages_even_with_startup_problems` |
 | F3-6 | Port sözleşmesi metni (CS çevrimi cihaza özgü) | `PortApiConfig` docstring, `tamga.yaml` yorumu, §7 | — (yalnızca metin) |
 | F3-7 | `SourceKind.C_SOURCE` + `is_reference_code`; `is_structural` artık referans kodunu dışlar | register parser kayıt defterine girmez, aranmaz; init tanır (`content_signature`) | `test_c_source_is_reference_code_not_a_register_source`, `test_init_records_corroborated_widths_from_vendor_code_and_datasheet` |
+| F3-9 | `PlatformManifest.decisions: list[DecisionRecord]` + `DecisionRefProvenance` (`origin: decision`) + `PlatformManifest.resolve` | onay tek kayıt, bilgiler referans verir; `DecisionRecord`'a onaylanan şemaya ek olarak `context`, `applies_to`, `rule` eklendi, `method` kayıtta değil bilgide durur (register başına farklı olabildiği için) | `test_one_decision_record_referenced_by_every_width`, `test_decision_references_are_checked`, `test_decision_record_shape` |
 | F3-8 | `DerivedProvenance.method` (`computed` \| `corroborated` \| `heuristic`) + `conflicts` | corroborated doğrulayıcısı: ≥2 farklı dosyadan document dayanağı, `user_input` onayı, çelişki yok | `test_each_derivation_method_has_its_confidence_and_short_form`, `test_corroborated_is_rejected_without_two_sources_confirmation_or_with_conflict` |
 
 ### Açık kalanlar

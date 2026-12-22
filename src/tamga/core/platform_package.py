@@ -9,6 +9,7 @@ the manifest; engineers may edit it. Related: :mod:`tamga.core.device`,
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path, PurePath
 
@@ -20,7 +21,16 @@ from tamga.core.base import TamgaModel
 from tamga.core.device import BoardDefinition, DeviceDefinition
 from tamga.core.enums import RecognitionMethod, SourceKind, SourceSubFormat
 from tamga.core.identifiers import IdentifierRules
-from tamga.core.provenance import Provenance, ToolRunProvenance, package_relative
+from tamga.core.provenance import (
+    DecisionRefProvenance,
+    DerivationMethod,
+    DerivedProvenance,
+    DocumentProvenance,
+    Provenance,
+    ToolRunProvenance,
+    UserInputProvenance,
+    package_relative,
+)
 
 SHA256_HEX_LEN = 64
 
@@ -230,6 +240,53 @@ class CoverageSummary(TamgaModel):
     none: int = Field(default=0, ge=0)
 
 
+class DecisionRecord(TamgaModel):
+    """One answer of the user (e.g. in ``platform init``), recorded once and referenced by the facts it confirmed.
+
+    ``applies_to`` names what it confirmed (e.g. ``devices.<device>.register_addressing.data_width_overrides``);
+    ``shared_bases`` are the sources every confirmed fact relies on (e.g. the vendor code lines of a width rule),
+    stored here instead of in each fact. A fact refers to it with ``DecisionRefProvenance``.
+    """
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]*$")
+    question: str = Field(min_length=1)
+    answer: str = Field(min_length=1)
+    given_at: datetime
+    context: str = Field(default="platform init", min_length=1)
+    applies_to: list[str] = Field(default_factory=list)
+    rule: str | None = Field(default=None, description="Rule shared by the confirmed facts, e.g. a width rule.")
+    shared_bases: list[Provenance] = Field(default_factory=list)
+
+    @field_validator("shared_bases")
+    @classmethod
+    def _document_bases(cls, v: list[Provenance]) -> list[Provenance]:
+        if any(not isinstance(b, DocumentProvenance) for b in v):
+            raise ValueError("shared_bases of a decision must be document provenances")
+        return v
+
+    def confirmation(self) -> UserInputProvenance:
+        """The decision as a plain ``user_input`` provenance."""
+        return UserInputProvenance(
+            context=f"{self.context}: {self.question} -> {self.answer} (decision {self.id})", given_at=self.given_at
+        )
+
+
+def _walk(node: object) -> list[DerivedProvenance]:
+    """Every derived provenance inside a model tree (to check decision references)."""
+    found: list[DerivedProvenance] = []
+    if isinstance(node, DerivedProvenance):
+        found.append(node)
+        for b in node.based_on:
+            found += _walk(b)
+    elif isinstance(node, TamgaModel):
+        for name in type(node).model_fields:
+            found += _walk(getattr(node, name))
+    elif isinstance(node, list | tuple):
+        for item in node:
+            found += _walk(item)
+    return found
+
+
 class PlatformManifest(TamgaModel):
     """Schema of ``platform.yaml``."""
 
@@ -238,6 +295,49 @@ class PlatformManifest(TamgaModel):
     boards: list[BoardDefinition] = Field(default_factory=list)
     sources: list[SourceEntry] = Field(default_factory=list)
     coverage: CoverageSummary = Field(default_factory=CoverageSummary)
+    decisions: list[DecisionRecord] = Field(
+        default_factory=list, description="User decisions referenced by facts (DecisionRefProvenance)."
+    )
+
+    @model_validator(mode="after")
+    def _decision_refs(self) -> PlatformManifest:
+        by_id = {d.id: d for d in self.decisions}
+        if len(by_id) != len(self.decisions):
+            raise ValueError("decision ids must be unique")
+        for derived in _walk(self.devices):
+            refs = [b.decision_id for b in derived.based_on if isinstance(b, DecisionRefProvenance)]
+            for ref in refs:
+                if ref not in by_id:
+                    raise ValueError(f"provenance refers to unknown decision {ref!r}")
+            if refs and derived.method is DerivationMethod.CORROBORATED:
+                resolved = self.resolve(derived)
+                assert isinstance(resolved, DerivedProvenance)
+                DerivedProvenance.model_validate(resolved.model_dump())  # two files, confirmation, no conflicts
+        return self
+
+    def resolve(self, p: Provenance) -> Provenance:
+        """``p`` with every decision reference replaced by the decision's confirmation and shared bases."""
+        if not isinstance(p, DerivedProvenance):
+            return p
+        by_id = {d.id: d for d in self.decisions}
+        bases: list[Provenance] = []
+        for b in p.based_on:
+            if isinstance(b, DecisionRefProvenance) and b.decision_id in by_id:
+                decision = by_id[b.decision_id]
+                bases += [*decision.shared_bases, decision.confirmation()]
+            else:
+                bases.append(self.resolve(b))
+        rule = p.rule
+        for b in p.based_on:
+            if isinstance(b, DecisionRefProvenance) and b.decision_id in by_id and by_id[b.decision_id].rule:
+                rule = f"{rule}; {by_id[b.decision_id].rule}"
+        return DerivedProvenance.model_construct(
+            origin="derived", rule=rule, based_on=bases, method=p.method, conflicts=list(p.conflicts)
+        )
+
+    def decision(self, decision_id: str) -> DecisionRecord | None:
+        """The decision with this id."""
+        return next((d for d in self.decisions if d.id == decision_id), None)
 
     @model_validator(mode="after")
     def _references(self) -> PlatformManifest:

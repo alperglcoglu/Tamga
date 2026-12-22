@@ -3,9 +3,12 @@
 Layer: tools. Resolution follows :mod:`tamga.core.lookup_policy`: only identity matches (exact,
 normalized, prefix-stripped, pattern, alias) are results. Per result item: the definition (address,
 width, access, reset value, fields, each with provenance), the device's ``access_model`` and the
-width used for access (:func:`tamga.platform.build.effective_width`). Envelope warnings:
+width used for access (:func:`tamga.platform.build.width_status`; a width resting on a missing source is
+not used). Envelope warnings:
 
-* ``SOURCE_CONFLICT`` — two sources disagree; both values are in ``conflicts`` with their provenance;
+* ``SOURCE_CONFLICT`` — two sources disagree; both values are in ``conflicts`` with their provenance. This
+  includes the reset value stated by the data sheet's register detail line (``cited``) when it differs from
+  the structural source's (:mod:`tamga.platform.datasheet_registers`);
 * ``FACT_MISSING`` — no source states the width (no access code will be generated for it);
 * ``DEVICE_SPECIFIC`` — the document chunk that defines the register restricts it (or one of its
   fields) to another device of a multi-device document; the status stays ``ok``.
@@ -26,7 +29,8 @@ from tamga.core.provenance import confidence_of, format_provenance
 from tamga.core.registers import RegisterDefinition
 from tamga.core.search import SearchFilters
 from tamga.core.tool_names import ToolName
-from tamga.platform.build import effective_width, open_provider
+from tamga.platform.build import open_provider, width_status
+from tamga.platform.datasheet_registers import reset_conflict
 from tamga.platform.device_notes import notes_for
 from tamga.tools.context import LoadedDevice, ToolContext
 from tamga.tools.models import (
@@ -137,7 +141,10 @@ def register_lookup(ctx: ToolContext, params: RegisterLookupInput) -> RegisterLo
         for reg in result.registers:
             match = resolve_register_name(params.name, [reg.name], rules, aliases).results[0].match
             conflicts = [c for c in result.conflicts if c.key == reg.key()]
-            width = effective_width(d.package, reg)
+            sheet_conflict = reset_conflict(reg, ctx.datasheet_registers(d.package).get(reg.name))
+            if sheet_conflict is not None:
+                conflicts.append(sheet_conflict)
+            width, lost = width_status(d.package, reg)
             items.append(
                 RegisterLookupItem(
                     match_tier=match.tier,
@@ -163,8 +170,12 @@ def register_lookup(ctx: ToolContext, params: RegisterLookupInput) -> RegisterLo
                 warnings.append(
                     EnvelopeWarning(
                         code=WarningCode.FACT_MISSING,
-                        message=f"no source states the data width of {reg.name}; it is left empty and no access code "
-                        f"is generated for it (look it up with {ToolName.DOC_SEARCH.value})",
+                        message=(
+                            f"data width of {reg.name} not used: {lost}; no access code is generated for it"
+                            if lost
+                            else f"no source states the data width of {reg.name}; it is left empty and no access "
+                            f"code is generated for it (look it up with {ToolName.DOC_SEARCH.value})"
+                        ),
                         component=reg.name,
                     )
                 )

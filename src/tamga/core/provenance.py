@@ -168,6 +168,22 @@ class ToolRunProvenance(TamgaModel):
         return f"araç: {name}: {' '.join(self.command_line)}"
 
 
+class DecisionRefProvenance(TamgaModel):
+    """Reference to a user decision recorded once in ``platform.yaml`` (``decisions``).
+
+    The decision holds the question, the answer, when it was given and the bases shared by every fact it
+    confirmed; a fact refers to it instead of repeating them. :meth:`PlatformManifest.resolve` (core) expands
+    the reference into a ``user_input`` provenance plus the shared bases.
+    """
+
+    origin: Literal["decision"] = "decision"
+    decision_id: str = Field(min_length=1)
+
+    def short(self) -> str:
+        """One-line form without brackets."""
+        return f"onay: {self.decision_id}"
+
+
 class DerivationMethod(StrEnum):
     """How a derived value relates to its bases; decides the confidence it carries."""
 
@@ -197,9 +213,11 @@ class DerivedProvenance(TamgaModel):
         if self.method is not DerivationMethod.CORROBORATED:
             return self
         files = {b.file for b in self.based_on if isinstance(b, DocumentProvenance)}
-        if len(files) < 2:
+        decided = any(isinstance(b, DecisionRefProvenance) for b in self.based_on)
+        # With a decision reference, part of the bases live in the decision; the manifest checks the files then.
+        if len(files) < 2 and not decided:
             raise ValueError("a corroborated derivation needs document bases from at least two different files")
-        if not any(isinstance(b, UserInputProvenance) for b in self.based_on):
+        if not decided and not any(isinstance(b, UserInputProvenance) for b in self.based_on):
             raise ValueError("a corroborated derivation needs a user_input confirmation among its bases")
         if self.conflicts:
             raise ValueError("a corroborated derivation cannot carry conflicts between its bases")
@@ -208,14 +226,15 @@ class DerivedProvenance(TamgaModel):
     def short(self) -> str:
         """One-line form without brackets."""
         if self.method is DerivationMethod.CORROBORATED:
-            docs = [b.short() for b in self.based_on if not isinstance(b, UserInputProvenance)]
-            return "doğrulanmış türetme: " + " + ".join(docs)
+            docs = [b.short() for b in self.based_on if not isinstance(b, UserInputProvenance | DecisionRefProvenance)]
+            refs = [b.short() for b in self.based_on if isinstance(b, DecisionRefProvenance)]
+            return "doğrulanmış türetme: " + " + ".join(docs) + (f"; {', '.join(refs)}" if refs else "")
         label = "heuristic türetme" if self.method is DerivationMethod.HEURISTIC else "türetilmiş"
         return f"{label}: " + " + ".join(p.short() for p in self.based_on)
 
 
 Provenance = Annotated[
-    DocumentProvenance | UserInputProvenance | DerivedProvenance | ToolRunProvenance,
+    DocumentProvenance | UserInputProvenance | DerivedProvenance | ToolRunProvenance | DecisionRefProvenance,
     Field(discriminator="origin"),
 ]
 """Discriminated union of all provenance origins."""
@@ -232,7 +251,7 @@ def confidence_of(p: Provenance) -> Confidence:
     """Default confidence implied by a provenance (structural → exact, PDF → cited, ...)."""
     if isinstance(p, DocumentProvenance):
         return Confidence.CITED if p.source_kind.is_pdf else Confidence.EXACT
-    if isinstance(p, UserInputProvenance):
+    if isinstance(p, UserInputProvenance | DecisionRefProvenance):
         return Confidence.USER_ASSERTED
     if isinstance(p, ToolRunProvenance):
         return Confidence.EXACT

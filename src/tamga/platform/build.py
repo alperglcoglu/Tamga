@@ -14,6 +14,7 @@ Layer: application. Shared by ``platform init``, ``platform check``, ``platform 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from tamga.core.errors import ErrorCode, ToolError
 from tamga.core.identifiers import IdentifierAlias
 from tamga.core.parsers import ParseContext, PrefixCandidate, RegisterParseResult, UnrecognizedContent
 from tamga.core.platform_package import PlatformManifest, SourceEntry
-from tamga.core.provenance import Sourced
+from tamga.core.provenance import DerivedProvenance, DocumentProvenance, Provenance, Sourced
 from tamga.core.registers import AddressKind, RegisterAddress, RegisterDefinition
 from tamga.core.search import SearchProvider
 from tamga.platform import store
@@ -66,6 +67,29 @@ class Package:
     def default_device(self) -> str:
         """First device id (sources without explicit devices belong to it)."""
         return self.manifest.devices[0].id
+
+    @cached_property
+    def missing_sources(self) -> dict[str, str]:
+        """Sources of ``platform.yaml`` that cannot back a fact now: path → why (absent, or another file).
+
+        Checked when the package is loaded, so a hand-edited ``platform.yaml`` cannot revive facts of a
+        source that is not there.
+        """
+        out: dict[str, str] = {}
+        for src in self.manifest.sources:
+            path = self.root / src.path
+            if not path.is_file():
+                out[src.path.as_posix()] = "not present"
+            elif store.sha256_of(path) != src.sha256:
+                out[src.path.as_posix()] = "sha256 differs from platform.yaml"
+        return out
+
+    def unsupported_by(self, p: Provenance) -> list[str]:
+        """Missing sources (``path (why)``) that ``p`` relies on, decisions resolved."""
+        missing = self.missing_sources
+        return sorted(
+            {f"{r.file} ({missing[r.file]})" for r in document_roots(self.manifest.resolve(p)) if r.file in missing}
+        )
 
 
 def load_package(root: Path) -> Package:
@@ -323,22 +347,42 @@ def index_documents(
     return report
 
 
-def effective_width(pkg: Package, reg: RegisterDefinition) -> Sourced[int] | None:
-    """Width used to access ``reg``: its own, else the device's override, else the device default.
+def document_roots(p: Provenance) -> list[DocumentProvenance]:
+    """Document provenances ``p`` ultimately rests on."""
+    if isinstance(p, DocumentProvenance):
+        return [p]
+    if isinstance(p, DerivedProvenance):
+        return [r for b in p.based_on for r in document_roots(b)]
+    return []
 
-    The register's own width carries the register's provenance; a device-level width carries its own.
-    ``None`` means no source states it (nothing is guessed, e.g. from the highest field bit).
+
+def width_status(pkg: Package, reg: RegisterDefinition) -> tuple[Sourced[int] | None, str | None]:
+    """Width used to access ``reg`` and, when there is none, why.
+
+    Order: the register's own width (register provenance), the device's override, the device default. A
+    device-level width is returned with its decision references resolved (user confirmation and shared bases
+    spelled out). It is **not** used when a source it rests on is missing or changed: then ``None`` and a reason.
+    ``None`` with reason ``None`` means no source states it (nothing is guessed, e.g. from the highest field bit).
     """
     if reg.data_width_bits is not None:
-        return Sourced[int](value=reg.data_width_bits, provenance=reg.provenance)
+        return Sourced[int](value=reg.data_width_bits, provenance=reg.provenance), None
     device = pkg.manifest.device(reg.device_id)
     addressing = device.register_addressing if device is not None else None
     if addressing is None:
-        return None
-    for o in addressing.data_width_overrides:
-        if o.register_name == reg.name:
-            return o.data_width_bits
-    return addressing.default_data_width_bits
+        return None, None
+    width = next((o.data_width_bits for o in addressing.data_width_overrides if o.register_name == reg.name), None)
+    width = width or addressing.default_data_width_bits
+    if width is None:
+        return None, None
+    lost = pkg.unsupported_by(width.provenance)
+    if lost:
+        return None, f"the width recorded in platform.yaml rests on sources that are missing: {', '.join(lost)}"
+    return Sourced[int](value=width.value, provenance=pkg.manifest.resolve(width.provenance)), None
+
+
+def effective_width(pkg: Package, reg: RegisterDefinition) -> Sourced[int] | None:
+    """Width used to access ``reg`` (see :func:`width_status`); ``None`` when unknown or unsupported."""
+    return width_status(pkg, reg)[0]
 
 
 def pdf_kinds() -> list[str]:
