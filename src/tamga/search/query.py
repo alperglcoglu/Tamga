@@ -8,7 +8,7 @@ through the identifier tables and words are quoted one by one for the full-text 
   rules). Searched only in the identifier layers, never in full text, so a name that no document
   contains yields no hits instead of near-misses.
 * **weak** identifier: an all-upper-case word (``ADC``) or a word that is a known identifier key in
-  the index (``afecon``). Searched in the identifier layers *and* in full text.
+  the index (``fkafecon``). Searched in the identifier layers *and* in full text.
 * **word**: everything else, searched in full text only (stop words dropped).
 
 A query without strong identifiers and with two or more non-stop-word terms is *natural language*

@@ -63,7 +63,6 @@ class PlatformInfoItem(ProvenancedItem):
     sources: list[SourceEntry] = Field(default_factory=list, description="Full profile only.")
 
 
-
 # --- register_lookup ---------------------------------------------------------------
 
 
@@ -180,6 +179,7 @@ class DocSearchItem(SearchResult):
     text_truncated: bool = Field(
         default=False, description="True when ``text`` was shortened; ask again with profile=full for all of it."
     )
+
 
 # --- compile_check -----------------------------------------------------------------
 

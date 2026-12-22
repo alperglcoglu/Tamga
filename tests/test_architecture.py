@@ -60,7 +60,7 @@ def test_core_never_names_a_search_engine() -> None:
 def test_core_mentions_no_concrete_device() -> None:
     for p in CORE.rglob("*.py"):
         text = p.read_text(encoding="utf-8").upper()
-        for name in ("AD5941", "AD5940", "STM32", "TMS570"):
+        for name in ("STM32", "TMS570", "NRF52", "ESP32"):
             assert name not in text, f"{p.name} mentions {name}"
 
 

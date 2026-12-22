@@ -19,7 +19,7 @@ extraction; range tests guarding something else (e.g. an address limit) are igno
 version, changed code, a half-matching test) yields no rule and a reason; nothing is derived from a
 partial match.
 
-TODO(verify): the shape was taken from a single vendor file (ad5940lib ``ad5940.c``); other vendors
+TODO(verify): the shape was taken from a single vendor file ; other vendors
 write the rule differently and are reported as "not recognized", never guessed.
 """
 

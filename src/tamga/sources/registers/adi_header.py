@@ -1,7 +1,7 @@
 """Register source parser for ADI generated C headers (``adi_bitp_bitm`` dialect).
 
-Layer: sources/registers. The naming patterns were taken from the AD5940/AD5941 library header
-(``ad5940.h`` of the vendor's ``ad5940lib``); nothing here is specific to one device:
+Layer: sources/registers. The naming patterns were taken from a vendor library header;
+nothing here is specific to one device:
 
 | Macro | Meaning |
 |---|---|
@@ -13,8 +13,8 @@ Layer: sources/registers. The naming patterns were taken from the AD5940/AD5941 
 | ``ENUM_<BLOCK>_<REG>_<NAME>`` with comment ``FIELD: text`` | named (in-place) value of ``FIELD`` |
 | ``SPICMD_<NAME>  0x..`` | SPI command code (``RegisterParseResult.command_codes``, not a register) |
 
-TODO(verify): the patterns were derived from one vendor header (ad5940lib, library version
-0.2.1). ``<REG>`` is the longest known register name that prefixes the macro remainder; a block
+TODO(verify): the patterns were derived from one vendor header.
+``<REG>`` is the longest known register name that prefixes the macro remainder; a block
 is a banner title that also prefixes ``REG_`` macros (without banners the first token after
 ``REG_`` is the block). ``_ADI_MSK_3``'s first argument is taken as the mask.
 

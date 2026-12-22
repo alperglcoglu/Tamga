@@ -1,6 +1,6 @@
 """``register_generate_header``: C register access code generated only from sourced facts.
 
-Layer: tools. Every constant is preceded by its provenance comment (e.g. ``/* [ad5940.h:1234] */``); a
+Layer: tools. Every constant is preceded by its provenance comment (e.g. ``/* [fake_ic.h:1234] */``); a
 width derived heuristically says so in the comment. Two modes:
 
 * **memory_mapped**: ``<stdint.h>``, ``volatile`` access macros on absolute addresses, masks in the

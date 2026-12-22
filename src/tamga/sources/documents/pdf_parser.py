@@ -62,7 +62,7 @@ _PAGE_PATTERNS = (
     re.compile(r"^(?:page\s+)?(?P<n>\d{1,4})(?:\s+of\s+\d{1,4})?$", re.I),
     re.compile(r"\bpage\s+(?P<n>\d{1,4})(?:\s+of\s+\d{1,4})?\b", re.I),
     re.compile(r"^(?P<n>[ivxlc]{1,7})$"),
-    # "analog.com Rev. G | 12 of 142": a "<n> of <total>" run ending a margin line
+    # "example.com Rev. G | 12 of 142": a "<n> of <total>" run ending a margin line
     re.compile(r"(?:^|[|\s])(?P<n>\d{1,4})\s+of\s+\d{1,4}\s*$"),
 )
 _MARGIN_LINES = 3
@@ -264,7 +264,7 @@ def _defined(
         )
         if (
             # a section title defines only names the package already knows (e.g. a block); part
-            # numbers or other words in a title ("... AD8233 FOR BIOIMPEDANCE") define nothing
+            # numbers or other words in a title ("... FAKE-9 FOR SENSING") define nothing
             (section_title and word.search(section_title) and vocab.knows(ident))
             or any(word.search(c) for c in defining_captions)
             or ident in names

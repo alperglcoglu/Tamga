@@ -5,7 +5,7 @@ description = "Deterministic, source-stamped tools for LLM agents in embedded so
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }
-authors = [{ name = "Alper", email = "alperbaba3838@gmail.com" }]
+authors = [{ name = "Alper", email = "alperglcoglu@hotmail.com" }]
 dependencies = [
     "pydantic>=2.7,<3",
     "typer>=0.12",

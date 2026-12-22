@@ -1,8 +1,6 @@
-"""register_lookup and register_generate_header on synthetic packages and on the real AD5941 header.
+"""register_lookup, register_generate_header and compile checks on synthetic packages.
 
-Layer: tests. The real-header tests read ``platforms/ad5941`` (header and vendor code are kept out of git,
-see its README) and run when those files are present; the expected addresses and masks are read from the
-header text itself, independently of the parser.
+Layer: tests.
 """
 
 from __future__ import annotations
@@ -20,11 +18,6 @@ from tamga.tools.context import ToolContext, load_context
 from tamga.tools.server import run_tool
 from tests import tool_project as tp
 
-REPO = Path(__file__).resolve().parents[1]
-AD5941 = REPO / "platforms" / "ad5941"
-AD5941_HEADER = AD5941 / "headers" / "ad5940.h"
-DEMO_CONFIG = REPO / "examples" / "ad5941_demo" / "tamga.yaml"
-HAVE_AD5941 = AD5941_HEADER.is_file() and (AD5941 / ".index" / "search.sqlite").is_file()
 HAVE_ARM = shutil.which("arm-none-eabi-gcc") is not None
 HAVE_GCC = shutil.which("gcc") is not None
 
@@ -249,51 +242,3 @@ def test_generated_spi_header_compiles_without_warnings_on_both_toolchains(ctx: 
         assert "-Wall" in cmd and "-Wextra" in cmd and item["provenance"]["version"]
     target = next(i for i in out["items"] if i["toolchain_id"] == "target")
     assert "-mcpu=cortex-m4" in target["provenance"]["command_line"]
-
-
-# --- real AD5941 header -------------------------------------------------------------------------
-def _header_value(macro: str) -> tuple[int, int]:
-    """(value, 1-based line) of ``#define macro value`` read straight from the vendor header."""
-    for n, line in enumerate(AD5941_HEADER.read_text(encoding="utf-8").splitlines(), start=1):
-        mt = re.match(rf"#define\s+{re.escape(macro)}\s+(0x[0-9A-Fa-f]+|\d+)\b", line)
-        if mt:
-            return int(mt.group(1), 0), n
-    raise AssertionError(macro)
-
-
-@pytest.mark.skipif(not HAVE_AD5941, reason="AD5941 vendor header / index not present (see platforms/ad5941)")
-@pytest.mark.parametrize(
-    ("name", "block", "field"),
-    [("AFECON", "AFE", "ADCEN"), ("ADCCON", "AFE", "GNPGA"), ("CHIPID", "AFECON", "PARTID")],
-)
-def test_ad5941_address_and_mask_match_the_header(name: str, block: str, field: str) -> None:
-    ctx = load_context(DEMO_CONFIG)
-    out = call(ctx, ToolName.REGISTER_LOOKUP, name=name)
-    item = out["items"][0]
-    address, line = _header_value(f"REG_{block}_{name}")
-    assert item["definition"]["address"]["value"] == address
-    prov = item["provenance"]
-    assert prov["file"] == "headers/ad5940.h" and prov["lines"]["start"] <= line <= prov["lines"]["end"]
-    pos, pos_line = _header_value(f"BITP_{block}_{name}_{field}")
-    mask, mask_line = _header_value(f"BITM_{block}_{name}_{field}")
-    f = next(x for x in item["definition"]["fields"] if x["name"] == field)
-    assert f["bit_offset"] == pos and ((1 << f["bit_width"]) - 1) << f["bit_offset"] == mask
-    lines = {b["lines"]["start"] for b in f["provenance"]["based_on"]}
-    assert {pos_line, mask_line} <= lines
-    assert item["access_model"]["value"] == "spi"
-
-
-@pytest.mark.skipif(not HAVE_AD5941, reason="AD5941 vendor header / index not present (see platforms/ad5941)")
-def test_ad5941_device_specific_and_cited_only() -> None:
-    ctx = load_context(DEMO_CONFIG)
-    adccon = call(ctx, ToolName.REGISTER_LOOKUP, name="ADCCON")
-    assert adccon["status"] == "ok"
-    notes = [w for w in adccon["warnings"] if w["code"] == "DEVICE_SPECIFIC"]
-    assert notes and all("AD5940" in w["message"] for w in notes)
-    assert any("s. 62" in w["message"] for w in notes)
-    cited = call(ctx, ToolName.REGISTER_LOOKUP, name="HSOSCCON")
-    assert cited["status"] == "error" and cited["items"] == []
-    assert cited["error"]["details"]["cited_only"] == [
-        {"identifier": "HSOSCCON", "citation": "[AD5940/AD5941 datasheet Rev. G, s. 135, Tablo 178]"}
-    ]
-    assert "s. 135" in cited["error"]["hint"] and "doc_search" in cited["error"]["hint"]
